@@ -39,6 +39,7 @@ Windows 版 v3（MIT），数据层与显示口径为本仓库自行实现。改
 | 写死的停靠角 | `SyncWindowModeInternal()` 里曾把停靠位置写死成左下，`corner=right` 时一换表情就被拽回左边。任何重排路径都要走同一套停靠计算 |
 | 轮询与扣费节奏 | 轮询 10s（`DSHPET_POLL_MS`），扣费 cue 间隔 0.2s（`CueGapSec`）。两者别混为一谈 |
 | **自检用例依赖真实时钟** | `--topup` 的「animation tail」按**像素**比对基准图，而基准图是在表情被 tick 更新前抓的：夜间换脸一开，最终帧的退避脸变成"担忧"，整个立绘都算成"残留"（23:00 后必 FAIL，2026-10-11 踩到）。离线诊断必须钉死退避脸：`_nightOn = false; SetExpression(EXPR_HAPPY);` |
+| **令牌读取在 leveldb 压缩后失明** | Kimi 桌面版会把 localStorage 记录合并进 `.ldb`（SSTable）文件，那里**没有 WAL 的 `[tag][keyLen][key][valLen][value]` 布局**，`FindLsValues()` 一无所获 → 桌宠显示「打开 Kimi 桌面版 / --」，重启、刷新都没用，但日志里 `AppData\Roaming\kimi-desktop\Local Storage\leveldb` 明明有 `access_token` 字样（2026-12-01 踩到，靠 `HarvestTokens()` 兜底修复）。排查顺序：先用 `[IO.File]::Open(...,'Read','ReadWrite')` 逐文件扫描 `access_token` / `refresh_token` / `eyJ`，别用 `ReadAllBytes`（日志文件常被占用，会中断整轮扫描）；注意 PowerShell 5.1 没有 `[Text.Encoding]::Latin1`，用 `GetEncoding(28591)` |
 
 ## 文档同步
 

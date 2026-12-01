@@ -5666,8 +5666,66 @@ public sealed class DshPet : Form {
         return found;
     }
 
-    static long JwtExp(string token) {
-        try {
+    static readonly Encoding L1 = Encoding.GetEncoding(28591);   // 1 char per byte
+
+    // Fallback for files the WAL parser cannot read. Once the app rotates its write-ahead
+    // log the records end up in a .ldb (SSTable) file, which has no per-record framing:
+    // FindLsValues() then reports nothing while the file plainly contains access_token /
+    // refresh_token. That is exactly how the pet went blind on 2026-12-01 with the desktop
+    // app running and writing (log said "no access_token in ..."). The values are still
+    // plain text inside the block, so harvest them positionally: find the key, then the
+    // first JWT-shaped run after it (ASCII, or UTF-16LE for the older records).
+    static List<string> HarvestTokens(byte[] b, string key) {
+        List<string> found = new List<string>();
+        string text = L1.GetString(b);
+        int at = 0;
+        while (at < text.Length) {
+            at = text.IndexOf(key, at, StringComparison.Ordinal);
+            if (at < 0) break;
+            int start = at + key.Length;
+            int win = Math.Min(text.Length - start, 2000);
+            if (win > 60) {
+                string seg = text.Substring(start, win);
+                string hit = FirstJwt(seg);
+                if (hit == null) hit = FirstJwt(WideToNarrow(seg));
+                if (hit != null) found.Add(hit);
+            }
+            at = start;
+        }
+        return found;
+    }
+
+    // A UTF-16LE value read as Latin1 looks like "e\0y\0J\0..."; squeeze it back.
+    static string WideToNarrow(string s) {
+        StringBuilder sb = new StringBuilder(s.Length / 2 + 1);
+        for (int i = 0; i + 1 < s.Length; i += 2) {
+            if (s[i + 1] != '\0') return s;          // not a UTF-16LE run
+            sb.Append(s[i]);
+        }
+        return sb.ToString();
+    }
+
+    // The first "eyJ...x.y.z" run of at least 60 chars.
+    static string FirstJwt(string s) {
+        int i = s.IndexOf("eyJ", StringComparison.Ordinal);
+        while (i >= 0) {
+            int j = i;
+            int dots = 0;
+            while (j < s.Length) {
+                char c = s[j];
+                bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                          || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+                if (!ok) break;
+                if (c == '.') dots++;
+                j++;
+            }
+            if (dots == 2 && j - i >= 60) return s.Substring(i, j - i);
+            i = s.IndexOf("eyJ", i + 3, StringComparison.Ordinal);
+        }
+        return null;
+    }
+
+    static long JwtExp(string token) {        try {
             string[] parts = token.Split('.');
             if (parts.Length < 2) return 0;
             string p = parts[1].Replace('-', '+').Replace('_', '/');
@@ -5705,15 +5763,20 @@ public sealed class DshPet : Form {
                 FileInfo fi = new FileInfo(f);
                 if (fi.Length == 0 || fi.Length > 8L * 1024 * 1024) continue;
                 byte[] bytes = ReadShared(f);
-                foreach (string tok in FindLsValues(bytes, "access_token")) {
+                List<string> at = FindLsValues(bytes, "access_token");
+                List<string> rt = FindLsValues(bytes, "refresh_token");
+                // Compacted (.ldb) files carry no WAL framing - harvest them positionally.
+                if (at.Count == 0) at = HarvestTokens(bytes, "access_token");
+                if (rt.Count == 0) rt = HarvestTokens(bytes, "refresh_token");
+                foreach (string tok in at) {
                     seen++;
                     long exp = JwtExp(tok);
                     if (exp <= now + 20) { expired++; continue; }
                     if (exp > bestExp) { bestExp = exp; best = tok; }
                 }
-                foreach (string rt in FindLsValues(bytes, "refresh_token")) {
-                    long rexp = JwtExp(rt);
-                    if (rexp > bestRefreshExp) { bestRefreshExp = rexp; bestRefresh = rt; }
+                foreach (string r in rt) {
+                    long rexp = JwtExp(r);
+                    if (rexp > bestRefreshExp) { bestRefreshExp = rexp; bestRefresh = r; }
                 }
             } catch { }
         }

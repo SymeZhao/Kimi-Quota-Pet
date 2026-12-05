@@ -7330,6 +7330,12 @@ public sealed class DshPet : Form {
         GoOffline();
         _noNetwork = true;
         NoSaveForTest();                   // nothing here may reach the user's state.ini
+        // The manual flip is an OVERLAY on the corner facing (XOR), so every mirror
+        // assertion below is only meaningful with it OFF: with flip=on in state.ini the
+        // expected sides swap and a correct build would look broken. Saved and restored
+        // here, and its own cases are exercised explicitly further down.
+        bool savedFlip = _flipExtra;
+        SetFlipExtraForTest(false);
         Console.WriteLine("position submenu (offline)");
         ResetDemoForTest();
         ApplyBalancePublic(30.00, true);
@@ -7525,6 +7531,7 @@ public sealed class DshPet : Form {
               " file=" + wouldSave));
 
         _corner = saved;                       // restore the corner this run started with
+        SetFlipExtraForTest(savedFlip);        // ...and the manual overlay it started with
         _offX = _corner == "left" ? wantL : wantR;
         _offY = wantY;
         ResetDemoForTest();

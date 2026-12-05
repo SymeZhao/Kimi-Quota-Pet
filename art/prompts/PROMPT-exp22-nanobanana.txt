@@ -1,0 +1,24 @@
+Edit this illustration. Change ONE thing only: her two closed eyes.
+
+Her eyes are currently drawn as two soft, downward-curving arcs. Replace them with the classic squeezed-shut
+"><" eyes:
+
+- The LEFT eye becomes a small, tapered lash stroke shaped like ">", its point aimed inward toward the bridge of
+  her nose.
+- The RIGHT eye becomes its mirror: a small, tapered lash stroke shaped like "<", its point also aimed inward.
+- Both strokes are SMALL — the same width, and in the same place, as the eyes they replace. Not bigger, not
+  lower, not floating on the cheek.
+- BOTH STROKES FOLLOW THE TILT OF HER HEAD: they slope at the same angle as her eyebrows and her jawline. They
+  must NOT be horizontal, and they must NOT be level with each other.
+- Each stroke is thickest in the middle and tapers to a fine point at both ends, with a gentle curve — an eyelid,
+  not a printed glyph, not an arrow, not a bold zigzag.
+- Use the same near-black lash colour already used elsewhere in the drawing.
+
+Add nothing else: no tears, no highlights, no extra eyelashes beyond these two strokes, no change to the
+eyebrows.
+
+Everything else must stay EXACTLY as it is: the same face, the same blush, the same fringe and the same loose
+strands over her brow, the same mouth, the same body, hands, tablet, clothes, colours and lighting, the same
+canvas size and framing.
+
+Keep the background transparent.

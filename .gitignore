@@ -3,6 +3,7 @@ kimi_pet.log
 kimi_quota.log
 state.ini
 kimi_quota_sample.json
+kimi_usages_sample.json
 apikey.txt
 
 # ---- diagnostic output from the pet's own flags ----
@@ -35,3 +36,21 @@ desktop.ini
 kimi_pet.ps1.bak-*
 # ---- personal operations note (travels on the USB drive, never part of the product) ----
 硬盘更新流程.md
+kimi_code_key.txt
+
+# ---- 设计导出：只跟踪设计基准与成品截图，草稿/大图留在本地 ----
+art/preview/quota_rings/*
+!art/preview/quota_rings/kimi_quota_template_asis.svg
+!art/preview/quota_rings/badge_template_inline.svg
+!art/preview/quota_rings/fig_geometry.json
+!art/preview/quota_rings/final_badge_bigtags.png
+!art/preview/quota_rings/tablet_month.png
+_acl_out/
+__pycache__/
+_ring_dump.png
+_ring_canvas_probe.png
+art/preview/press_*.png
+art/preview/ring_layout_*.png
+tools/kimi_ring_mockups.py
+tools/quota_ring_mockups.py
+tools/ring_badge_draft.ps1

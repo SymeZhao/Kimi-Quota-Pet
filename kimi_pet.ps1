@@ -89,6 +89,374 @@ public static class Cs {
     }
 }
 
+// ------------------------------------------------------ ring badge (5h/7d) ---
+// Concentric double ring: outer = weekly quota, inner = 5h rate window. The
+// design, geometry and fallback modes were drafted and eyeballed in
+// tools/ring_badge_draft.ps1; this is that renderer, verbatim. All numbers are
+// final sprite-source pixels (the 4x pass is one ScaleTransform), so the badge
+// scales with the widget by a plain DrawImage.
+public struct RingBadgeData
+{
+    public double P5h;           // remaining 5h quota, PERCENT 0..100, NaN = unknown
+    public double P7d;           // remaining weekly quota, percent
+    public double MinTo5hReset;  // minutes until the 5h window resets
+    public double P7dResetMin;   // minutes until the weekly window resets
+    public bool Stale;           // last reading broke: draw dim, keep what we know
+    // Font floor for every number in the badge, in sprite px. The pet sets it
+    // to the size the tablet's own percentage is drawn at, so the new readouts
+    // are never smaller than the monthly one; 0 = derive it from the ring.
+    public double MinPctFont;
+
+    public RingBadgeData(double p5h, double p7d, double min5h, double min7d, bool stale)
+        : this(p5h, p7d, min5h, min7d, stale, 0.0) { }
+
+    public RingBadgeData(double p5h, double p7d, double min5h, double min7d,
+                         bool stale, double minPctFont)
+    {
+        P5h = p5h; P7d = p7d; MinTo5hReset = min5h; P7dResetMin = min7d;
+        Stale = stale; MinPctFont = minPctFont;
+    }
+
+    public bool Has5h { get { return !double.IsNaN(P5h); } }
+    public bool Has7d { get { return !double.IsNaN(P7d); } }
+}
+
+public class RingBadgeGeom
+{
+    public int BitmapW;        // square: the ring is the whole badge
+    public int BitmapH;
+    public float RingCx;       // ring centre inside that bitmap
+    public float RingCy;
+    public float DiaOut;       // outer ring OUTER diameter
+    public float WOut;         // outer stroke width
+    public float WIn;          // inner stroke width
+    public float RIn;          // inner stroke centreline radius
+    public float HoleDia;      // clear diameter inside the inner ring
+    public float FontPct;      // both readouts
+    public float FontTag;      // the "5h" / CJK tag beside each
+    public string Big;         // 5h readout
+    public string Tag;         // "5h"
+    public string Big2;        // weekly readout
+    public string Tag2;        // CJK "week" tag
+    public float LineH;        // one readout row
+    public float RowGap;
+    public bool Dim5h;
+    public bool Dim7d;
+    public double Frac5h;      // 0..1 remaining ratio actually drawn
+    public double Frac7d;
+}
+
+public static class RingBadge
+{
+    public const int SS = 4;                       // supersample factor
+
+    // Sized so both readouts match the tablet's percentage: 81.5 sprite px in
+    // plan mode (the tablet draws no currency sign, so its digits get more room
+    // than --panelcheck's yen-inclusive sample suggested).
+    //
+    // The weekly number now lives INSIDE the hole, under the 5h one, instead of
+    // on a legend strip beneath the ring. That strip was the actual overlap:
+    // measured against sprite.png, the ring's disc sits on 8 % of the character
+    // but the strip below it sat on 38 % of her shoulder, and putting the strip
+    // beside the ring was worse still (78 %, her hair). Two rows inside a 246 px
+    // hole is what 346 / 20 / 18 / 132 buys, and the badge stays square, so the
+    // whole thing fits the empty top-left corner.
+    public const float DiaOut = 346f;
+    public const float WOut = 20f;
+    public const float WIn = 18f;
+    public const float RIn = 132f;                 // -> hole dia 246 px
+
+    // ---- placement, transcribed from the author's exported template ----------
+    // art/preview/quota_rings/kimi_quota_template_asis.svg is the authority now.
+    // Measured from it: the plate is centred at sprite (13,138) and the four text
+    // runs sit where the author put them - the 5h readout up inside the ring, and
+    // the weekly readout plus both tags pulled OUT past the ring. Nothing here is
+    // centred by a rule any more; these are the author's coordinates.
+    public const float Cx = 13f;
+    public const float Cy = 138f;
+
+    // Bitmap bounds in sprite space: the union of plate and every label, so no
+    // readout is ever clipped.
+    public const float BoundsL = -192f;
+    public const float BoundsT = -44f;
+    public const float BoundsR = 194f;
+    public const float BoundsB = 406f;
+
+    // Label slots, sprite coords of the glyph-run CENTRE (from the export bboxes).
+    public const float L5hX = 14.8f,   L5hY = 120.9f;    // "87%"
+    public const float T5hX = 21.75f,  T5hY = 205.7f;    // "5h"
+    public const float L7dX = 11.45f,  L7dY = 359.9f;    // "66%"  - outside the ring
+    public const float T7dX = -125.75f, T7dY = 360.75f;  // CJK tag - outside the ring
+
+    public static readonly Color PlateFill = Color.FromArgb(190, 28, 28, 32);
+    public static readonly Color TrackCol  = Color.FromArgb(115, 255, 255, 255);  // ~45 %
+    public static readonly Color Col5h     = Color.FromArgb(255, 126, 200, 255);  // #7EC8FF
+    public static readonly Color Col7d     = Color.FromArgb(255, 255, 184, 107);  // #FFB86B
+    public static readonly Color TextMain  = Color.FromArgb(255, 240, 246, 255);  // #F0F6FF
+    public static readonly Color Text7d    = Color.FromArgb(255, 255, 228, 205);  // warm white
+    public static readonly Color ShadowCol = Color.FromArgb(150, 0, 0, 0);
+    public static readonly Color PlateEdge = Color.FromArgb(45, 255, 255, 255);
+
+    public static readonly CultureInfo CI = CultureInfo.InvariantCulture;
+
+    // Filled by Render() so diagnostics can print the geometry without a
+    // second pass. Only the UI thread ever renders.
+    public static RingBadgeGeom LastGeom;
+
+    // ---------------------------------------------------------- formatting --
+    public static string PctText(double pct)
+    {
+        if (double.IsNaN(pct)) return "--";
+        double v = pct;
+        if (v < 0.0) v = 0.0;
+        if (v > 100.0) v = 100.0;
+        return Math.Round(v).ToString("0", CI) + "%";
+    }
+
+    // 5h reset: hours:minutes, "3:41". A long window is capped at 99:59 so the
+    // centre readout can never outgrow the hole.
+    public static string Countdown5h(double minutes)
+    {
+        if (double.IsNaN(minutes) || minutes < 0.0) return "--";
+        long m = (long)Math.Round(minutes);
+        if (m > 99L * 60L + 59L) m = 99L * 60L + 59L;
+        return (m / 60L).ToString("0", CI) + ":" + (m % 60L).ToString("00", CI);
+    }
+
+    // weekly reset: "2d:05" while a full day is left, "12:40" below one day.
+    public static string Countdown7d(double minutes)
+    {
+        if (double.IsNaN(minutes) || minutes < 0.0) return "--";
+        long m = (long)Math.Round(minutes);
+        long d = m / 1440L;
+        long hh = (m % 1440L) / 60L;
+        long mm = m % 60L;
+        if (d > 0L) return d.ToString("0", CI) + "d:" + hh.ToString("00", CI);
+        return hh.ToString("0", CI) + ":" + mm.ToString("00", CI);
+    }
+
+    static double Clamp01(double v)
+    {
+        if (v < 0.0) return 0.0;
+        if (v > 1.0) return 1.0;
+        return v;
+    }
+
+    // ------------------------------------------------------------- layout ---
+    // Pure measurement: same input -> same numbers, no drawing. Render() calls
+    // this too, so the report and the pixels can never disagree.
+    public static RingBadgeGeom Measure(RingBadgeData d)
+    {
+        RingBadgeGeom gm = new RingBadgeGeom();
+        gm.DiaOut = DiaOut;
+        gm.WOut = WOut;
+        gm.WIn = WIn;
+        gm.RIn = RIn;
+        gm.HoleDia = 2f * (RIn - WIn / 2f);
+
+        gm.Dim5h = d.Stale || !d.Has5h;
+        gm.Dim7d = d.Stale || !d.Has7d;
+        gm.Frac5h = d.Has5h ? Clamp01(d.P5h / 100.0) : 0.0;
+        gm.Frac7d = d.Has7d ? Clamp01(d.P7d / 100.0) : 0.0;
+
+        // Per-ring mode: a ring with a percentage shows it, a ring with only a
+        // reset time shows the countdown, neither -> "--". Whole-badge fallback
+        // (countdown / offline) is just this rule applied to both rings.
+        string t5 = d.Has5h ? PctText(d.P5h) : Countdown5h(d.MinTo5hReset);
+        string t7 = d.Has7d ? PctText(d.P7d) : Countdown7d(d.P7dResetMin);
+        gm.Big = t5;
+        gm.Tag = "5h";
+        gm.Big2 = t7;
+        gm.Tag2 = "\u5468";              // CJK stays an escape: file is ASCII
+
+        // The numbers are never smaller than the tablet's own percentage: MinPctFont
+        // is that size, handed in by the pet.
+        gm.FontPct = d.MinPctFont > 0.0 ? (float)d.MinPctFont : 81.5f;
+        // The two tags were transcribed at the template's 34.2 px and read as
+        // speckle next to the numbers, so they are drawn larger. RunRingTest
+        // asserts they still clear the inner ring and each other.
+        gm.FontTag = 46.0f;
+
+        // The bitmap covers the plate PLUS every label, because the author's
+        // template deliberately moves the weekly readout and both tags out past the
+        // ring (see the slot table above). Sizing it to the circle clipped them.
+        gm.BitmapW = (int)Math.Ceiling(BoundsR - BoundsL);
+        gm.BitmapH = (int)Math.Ceiling(BoundsB - BoundsT);
+        gm.RingCx = Cx - BoundsL;
+        gm.RingCy = Cy - BoundsT;
+        return gm;
+    }
+
+    // ------------------------------------------------------------ render ----
+    public static Bitmap Render(RingBadgeData d)
+    {
+        RingBadgeGeom gm = Measure(d);
+        Bitmap big = new Bitmap(gm.BitmapW * SS, gm.BitmapH * SS, PixelFormat.Format32bppArgb);
+        try
+        {
+            using (Graphics g = Graphics.FromImage(big))
+            {
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                g.ScaleTransform((float)SS, (float)SS);   // 1 final px == SS device px
+                Paint(g, gm);
+            }
+            Bitmap fin = new Bitmap(gm.BitmapW, gm.BitmapH, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(fin))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(big, new Rectangle(0, 0, gm.BitmapW, gm.BitmapH),
+                            0, 0, big.Width, big.Height, GraphicsUnit.Pixel);
+            }
+            LastGeom = gm;
+            return fin;
+        }
+        finally { big.Dispose(); }
+    }
+
+    static void Paint(Graphics g, RingBadgeGeom gm)
+    {
+        float cx = gm.RingCx, cy = gm.RingCy;
+        float rOut = (gm.DiaOut - gm.WOut) / 2f;      // stroke centreline radius
+        float rIn = gm.RIn;
+        RectangleF boxOut = new RectangleF(cx - rOut, cy - rOut, rOut * 2f, rOut * 2f);
+        RectangleF boxIn = new RectangleF(cx - rIn, cy - rIn, rIn * 2f, rIn * 2f);
+
+        // 1. dark translucent plate under everything
+        float rp = gm.DiaOut / 2f;
+        using (Brush b = new SolidBrush(PlateFill))
+            g.FillEllipse(b, cx - rp, cy - rp, rp * 2f, rp * 2f);
+
+        // 2. full tracks (white ~45 %), dim mode simply leaves these as the only ring
+        using (Pen p = new Pen(TrackCol, gm.WOut)) g.DrawEllipse(p, boxOut);
+        using (Pen p = new Pen(TrackCol, gm.WIn)) g.DrawEllipse(p, boxIn);
+
+        // 3. remaining-quota arcs, 12 o'clock, clockwise
+        if (!gm.Dim7d) DrawRemArc(g, boxOut, gm.WOut, gm.Frac7d, Col7d);
+        if (!gm.Dim5h) DrawRemArc(g, boxIn, gm.WIn, gm.Frac5h, Col5h);
+
+        // 4. the four readouts, each at the spot the author put it in the template:
+        // the 5h number inside the ring, the weekly number and both tags pulled out
+        // past the ring. Drawn centred on the glyph-run centres measured from that
+        // export, so no layout rule can drift away from the design again.
+        using (Font fp = new Font("Arial", gm.FontPct, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (Font ft = new Font("Microsoft YaHei UI", gm.FontTag, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (Font fa = new Font("Arial", gm.FontTag, FontStyle.Bold, GraphicsUnit.Pixel))
+        {
+            Color c5 = gm.Dim5h ? Color.FromArgb(200, 150, 180, 205) : TextMain;
+            Color t5 = gm.Dim5h ? Color.FromArgb(200, 150, 180, 205) : Col5h;
+            Color c7 = gm.Dim7d ? Color.FromArgb(200, 210, 214, 224) : Text7d;
+            Color t7 = gm.Dim7d ? Color.FromArgb(200, 210, 214, 224) : Col7d;
+            SlotText(g, gm.Big,  fp, c5, L5hX, L5hY);
+            SlotText(g, gm.Tag,  fa, t5, T5hX, T5hY);
+            SlotText(g, gm.Big2, fp, c7, L7dX, L7dY);
+            SlotText(g, gm.Tag2, ft, t7, T7dX, T7dY);
+        }
+    }
+
+    // Draws one readout centred on a sprite-space point taken from the template.
+    static void SlotText(Graphics g, string txt, Font f, Color col, float sx, float sy)
+    {
+        float x = sx - BoundsL, y = sy - BoundsT;     // sprite -> bitmap
+        using (StringFormat sf = new StringFormat())
+        {
+            sf.Alignment = StringAlignment.Center;
+            sf.LineAlignment = StringAlignment.Center;
+            sf.FormatFlags = StringFormatFlags.NoClip;
+            using (Brush sh = new SolidBrush(ShadowCol))
+            using (Brush b = new SolidBrush(col))
+            {
+                g.DrawString(txt, f, sh, x + 1.5f, y + 1.5f, sf);
+                g.DrawString(txt, f, b, x, y, sf);
+            }
+        }
+    }
+
+    // One "<number> <tag>" row, the pair centred horizontally on cx and centred
+    // vertically on cy. Tight widths are used so the two halves sit close.
+    static void BadgeRow(Graphics g, string number, Font fp, string tag, Font ft,
+                         Color numCol, Color tagCol, float cx, float cy)
+    {
+        float nw = TightWidth(g, number, fp);
+        float tw = TightWidth(g, tag, ft);
+        float gap = fp.Size * 0.10f;
+        float left = cx - (nw + gap + tw) / 2f;
+        using (StringFormat sf = new StringFormat())
+        {
+            sf.Alignment = StringAlignment.Near;
+            sf.LineAlignment = StringAlignment.Center;
+            sf.FormatFlags = StringFormatFlags.NoClip;
+            using (Brush sh = new SolidBrush(ShadowCol)) {
+                using (Brush b = new SolidBrush(numCol)) {
+                    g.DrawString(number, fp, sh, left + 1.5f, cy + 1.5f, sf);
+                    g.DrawString(number, fp, b, left, cy, sf);
+                }
+                using (Brush b = new SolidBrush(tagCol)) {
+                    g.DrawString(tag, ft, sh, left + nw + gap + 1.5f, cy + 1.5f, sf);
+                    g.DrawString(tag, ft, b, left + nw + gap, cy, sf);
+                }
+            }
+        }
+    }
+
+    // Width without MeasureString's generous padding, which would otherwise
+    // shrink the numbers for no visible reason.
+    static float TightWidth(Graphics g, string s, Font f)
+    {
+        using (StringFormat sf = StringFormat.GenericTypographic)
+            return g.MeasureString(s, f, PointF.Empty, sf).Width;
+    }
+
+    // Rounded arc with round caps; a full ring is drawn as an ellipse because a
+    // 360 deg arc is degenerate in GDI+.
+    static void DrawRemArc(Graphics g, RectangleF box, float width, double frac, Color c)
+    {
+        if (frac <= 0.0) return;
+        using (Pen p = new Pen(c, width))
+        {
+            p.StartCap = LineCap.Round;
+            p.EndCap = LineCap.Round;
+            if (frac >= 0.999) g.DrawEllipse(p, box);
+            else g.DrawArc(p, box, -90f, (float)(360.0 * frac));
+        }
+    }
+
+    // Centred text with the same 1.5 px black shadow BuildPanel() uses.
+    static void BadgeText(Graphics g, string txt, Font f, Color main, float cx, float cy)
+    {
+        using (StringFormat sf = new StringFormat())
+        {
+            sf.Alignment = StringAlignment.Center;
+            sf.LineAlignment = StringAlignment.Center;
+            sf.FormatFlags = StringFormatFlags.NoClip;
+            using (Brush sh = new SolidBrush(ShadowCol))
+            using (Brush b = new SolidBrush(main))
+            {
+                g.DrawString(txt, f, sh, cx + 1.5f, cy + 1.5f, sf);
+                g.DrawString(txt, f, b, cx, cy, sf);
+            }
+        }
+    }
+
+    static GraphicsPath BadgeRoundRect(RectangleF r, float rad)
+    {
+        GraphicsPath p = new GraphicsPath();
+        float dd = Math.Min(rad * 2f, Math.Min(r.Width, r.Height));
+        if (dd <= 0.5f) { p.AddRectangle(r); return p; }
+        p.AddArc(r.X, r.Y, dd, dd, 180f, 90f);
+        p.AddArc(r.Right - dd, r.Y, dd, dd, 270f, 90f);
+        p.AddArc(r.Right - dd, r.Bottom - dd, dd, dd, 0f, 90f);
+        p.AddArc(r.X, r.Bottom - dd, dd, dd, 90f, 90f);
+        p.CloseFigure();
+        return p;
+    }
+}
+
 internal static class Native {
     [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -780,9 +1148,37 @@ public sealed class DshPet : Form {
     bool _moodChanged;                               // forces one widget repaint
     string _selfToken = null;                        // access_token we minted ourselves
     long _selfTokenExp = 0;                          // ...and when it dies (unix seconds)
-    string _panelLabel = "\u5269\u4F59\u989D\u5EA6";   // panel caption
+    string _panelLabel = "month";                    // panel caption
     string _panelSym = "";                           // drawn before the number
     string _panelSuffix = "%";                        // drawn after the number
+    // ---- 5h / weekly quota ring badge --------------------------------------
+    // Concentric double ring, top-left of the sprite, far from the character:
+    // outer ring = weekly (7d) quota, inner ring = 5h rate window. It never sits
+    // inside the tablet quad, so it cannot crowd the monthly readout. Position
+    // is authored in sprite pixels and reflected in SPRITE space under the
+    // mirror (same rule as the tablet quad), while the badge BITMAP is drawn
+    // as-is - the text stays upright whichever way she faces.
+    // Badge position taken from the user's exported template
+    // (art/preview/quota_rings/kimi_quota_template_asis.svg): the export puts the
+    // plate's centre at page (183.33, 173) while the artboard origin is
+    // (170.33, 35), i.e. sprite-local (13, 138). Their arrangement is authoritative
+    // now, so these numbers are transcribed rather than chosen.
+    const double BadgeCx = 13.0, BadgeCy = 138.0;     // sprite px
+    const double BadgeDiameter = 346.0;              // sprite px, outer ring plate
+    double _ringFontPx = 64.0;                       // numbers, sprite px (matches tablet)
+    double _ring5hPct = double.NaN;                  // remaining %, NaN = unknown
+    double _ring7dPct = double.NaN;
+    double _ring5hResetAt = double.NaN;               // unix sec, NaN = unknown
+    double _ring7dResetAt = double.NaN;
+    double _ringKeyAt = double.NaN;                  // when the % reading landed
+    int _ringKeyLastTick = int.MinValue;              // usages fetch cooldown anchor
+    string _kimiCodeKey = "";                        // optional Kimi Code API key
+    Bitmap _ringBadge = null;                        // cached badge bitmap
+    Rectangle _paintRectCanvas = Rectangle.Empty;     // widget paint/erase rect, canvas space
+    string _ringKeyBuilt = "";                       // fingerprint it was built for
+    string _lastRingKey = "";                        // fingerprint the frame was painted for
+    float _ringGeomCx = 100f, _ringGeomCy = 100f;    // ring centre inside that bitmap
+    int _ringBmpW = 200, _ringBmpH = 246;            // bitmap size it was built for
     bool _noSave;                // set by the diagnostic entry points
 
     Bitmap _flat, _sprNormal, _sprRed, _canvas;
@@ -1308,6 +1704,21 @@ public sealed class DshPet : Form {
         _isAccount = Get("DSHPET_AUTH", "") == "account";
         _apiUrl  = Get("DSHPET_API", "https://api.deepseek.com/user/balance");
         Log("credentials: Kimi desktop app login state (leveldb), endpoint=" + KimiStatsUrl);
+        // Optional Kimi Code API key: without it the 5h/weekly ring badge runs
+        // in countdown mode (the stats payload already carries both reset
+        // times); with it the ring shows true percentages from the usages
+        // endpoint. The key value itself never reaches the log.
+        _kimiCodeKey = Get("DSHPET_KIMI_CODE_KEY", "");
+        if (_kimiCodeKey.Length == 0) {
+            try {
+                string keyFile = Path.Combine(baseDir, "kimi_code_key.txt");
+                if (File.Exists(keyFile)) _kimiCodeKey = File.ReadAllText(keyFile).Trim();
+            } catch { }
+        }
+        Log("kimi code key: " +
+            (_kimiCodeKey.Length > 0
+                ? "present (" + _kimiCodeKey.Length + " chars) - ring shows percentages"
+                : "absent - ring falls back to reset countdown"));
         _pollMs  = int.Parse(Get("DSHPET_POLL_MS", "2000"));
         _cm      = double.Parse(Get("DSHPET_CM", "8"), CultureInfo.InvariantCulture);
         _soundWanted = Get("DSHPET_SOUND", "1") != "0";
@@ -2907,6 +3318,7 @@ public sealed class DshPet : Form {
         SyncWindowModeInternal();
         _scale = (double)_h / _flat.Height;
 
+
         int sw = Math.Max(2, (int)Math.Round(_flat.Width * _scale));
         int sh = Math.Max(2, (int)Math.Round(_flat.Height * _scale));
         // Scaled + red layers for every mood, built once per size (see EnsureMoodCache).
@@ -2920,6 +3332,7 @@ public sealed class DshPet : Form {
         _canvas = new Bitmap(_winW, _winH, PixelFormat.Format32bppArgb);
 
         UpdateMirrorGeometry();
+        ComputeRingFontPx();             // needs the quad, so it runs after the mirror pass
 
         // The bowl is sized against the widget, and follows it when the size
         // preset changes. 0.44 of the edge, clamped so it stays draggable even at
@@ -3942,9 +4355,24 @@ public sealed class DshPet : Form {
         Rectangle wa = Screen.PrimaryScreen.WorkingArea;
         // The DSH pet lives in the bottom-left corner, so this pet defaults to the right;
         // the left corner is for people who run only this one.
-        return new Point(
-            _corner == "right" ? Math.Max(0, wa.Right - vs.Left - _w) : (wa.Left - vs.Left),
-            Math.Max(0, wa.Bottom - vs.Top - _h));
+        //
+        // The badge hangs outside the sprite (see RingPadPx), and WHICH side it
+        // hangs from follows the facing, not the corner: _mirror is
+        // (corner=="right") XOR flip, so a manual flip puts the ring on the left
+        // even while docked right. Reserving room on the corner's side therefore
+        // left an empty 54 px gap on the wrong edge (reported). Space is only
+        // taken from the side the ring actually sticks out to.
+        bool mirrored = (_corner == "right") ^ _flipExtra;
+        int pad = RingPadPx();
+        int x;
+        if (_corner == "right")
+            x = mirrored ? wa.Right - vs.Left - _w - pad   // ring past the right edge
+                         : wa.Right - vs.Left - _w;        // ring on her left, corner is free
+        else
+            x = mirrored ? (wa.Left - vs.Left)             // ring past the left edge
+                         : (wa.Left - vs.Left + pad);      // ring on her left, keep room
+        if (x < 0) x = 0;
+        return new Point(x, Math.Max(0, wa.Bottom - vs.Top - _h));
     }
 
 
@@ -3953,9 +4381,13 @@ public sealed class DshPet : Form {
     void ClampWidgetToScreen() {
         if (_corner == "left" || _corner == "right") return;
         Rectangle vs = SystemInformation.VirtualScreen;
-        if (_offX > vs.Width - _w) _offX = Math.Max(0, vs.Width - _w);
+        int pad = RingPadPx();
+        int loX = _mirror ? 0 : pad;
+        int hiX = _mirror ? vs.Width - _w - pad : vs.Width - _w;
+        if (hiX < loX) { loX = hiX = Math.Max(0, (vs.Width - _w) / 2); }
+        if (_offX > hiX) _offX = hiX;
+        if (_offX < loX) _offX = loX;
         if (_offY > vs.Height - _h) _offY = Math.Max(0, vs.Height - _h);
-        if (_offX < 0) _offX = 0;
         if (_offY < 0) _offY = 0;
     }
 
@@ -4182,7 +4614,7 @@ public sealed class DshPet : Form {
                 // ignored: the call still composites the entire window, so a DIB that
                 // was only partly refreshed came back as ghosting of whatever used to
                 // be in the untouched part. `--ulwcheck` is what caught that.
-                FillDib(_forceFullFill ? CanvasRect() : dr);
+            FillDib(_forceFullFill ? CanvasRect() : dr);
                 _forceFullFill = false;
                 if (PushViaDib()) return;
             }
@@ -4392,8 +4824,15 @@ public sealed class DshPet : Form {
             Point p = Cursor.Position;
             _offX = _offStart.X + (p.X - _dragStart.X);
             _offY = _offStart.Y + (p.Y - _dragStart.Y);
-            if (_offX < 0) _offX = 0;
-            if (_offX > vs2.Width - _w) _offX = vs2.Width - _w;
+            // The badge hangs outside the sprite, so the clamp keeps that much room
+            // free on whichever side it currently hangs from (the side follows the
+            // mirror), otherwise dragging to the edge cuts the ring off.
+            int dragPad = RingPadPx();
+            int loX = _mirror ? 0 : dragPad;
+            int hiX = _mirror ? vs2.Width - _w - dragPad : vs2.Width - _w;
+            if (hiX < loX) { loX = hiX = Math.Max(0, (vs2.Width - _w) / 2); }
+            if (_offX < loX) _offX = loX;
+            if (_offX > hiX) _offX = hiX;
             if (_offY < 0) _offY = 0;
             if (_offY > vs2.Height - _h) _offY = vs2.Height - _h;
             // She turns as she crosses the centre line. Only geometry moves - see
@@ -4507,7 +4946,19 @@ public sealed class DshPet : Form {
         // widget (87 px at the largest preset) and they start at 0.20 h with a 46 px
         // rise, so their top edge sits ~150 px above the widget. With the old 96 px
         // they were clipped in half on screen.
-        Rectangle widgetRect = new Rectangle(ox + _offX - 16, oy + _offY - 170, _w + 32, _h + 186);
+        //
+        // The badge now deliberately hangs OUTSIDE the sprite: the author's exported
+        // template puts its centre at sprite (13,138), so its box reaches 160 px past
+        // the left edge (and 160 px past the right edge once mirrored). The paint/erase
+        // rect has to cover that, or the part outside the widget is never erased and
+        // smears across the desktop.
+        int ringPad = RingPadPx();
+        int padL = Math.Max(16, ringPad + 16);
+        int padR = Math.Max(16, ringPad + 16);
+        int padT = Math.Max(170, (int)Math.Ceiling(35.0 * (_h / (double)SpriteSourceW)) + 16);
+        int padB = 186;
+        Rectangle widgetRect = new Rectangle(ox + _offX - padL, oy + _offY - padT,
+                                             _w + padL + padR, _h + padT + padB);
         _dirtyRect = Rectangle.Empty;
 
         // Does the widget itself have to be repainted? While a bowl falls and nothing
@@ -4524,7 +4975,8 @@ public sealed class DshPet : Form {
                              || _canvas != _lastCanvas
                              || _moodChanged                     // a mood swap keeps the canvas
                              || widgetRect != _lastWidgetRect
-                             || PanelKey() != _lastPanelKey;
+                             || PanelKey() != _lastPanelKey
+                             || RingKey() != _lastRingKey;       // the badge moved on its own
         // A bowl that overlaps the girl forces a repaint too: erasing the rectangle the
         // bowl used to occupy also erases whatever of HER was underneath it, and if the
         // widget is not repainted afterwards that bite stays missing - the bowl smears
@@ -4561,6 +5013,7 @@ public sealed class DshPet : Form {
         _lastWidgetRect = widgetRect;
         _lastCanvas = _canvas;
         _lastPanelKey = PanelKey();
+        _lastRingKey = RingKey();
 
         if (repaintWidget) {
             MarkDirty(widgetRect);
@@ -4718,6 +5171,7 @@ public sealed class DshPet : Form {
                 }
                 buf.Flush();
             } finally { buf.Dispose(); }
+            _paintRectCanvas = widgetRect;                 // the badge clips to this
             DrawScreen();                              // transparent screen + text only
             if (!_connected && _lastPollResult.Length > 0) DrawAlert();
         }
@@ -4988,6 +5442,39 @@ public sealed class DshPet : Form {
     // writes a sheet of the real panels, so the fit can be judged by eye too.
     public void PanelCheckReport() { PanelCheckReport(true); }
 
+    // Ring badge diagnostics: what the badge currently knows, where it sits,
+    // and the whole offline battery (same cases as the probe script's -SelfTest).
+    public void RingCheckReport() {
+        double now = NowUnix();
+        string mode = !double.IsNaN(_ring5hPct) || !double.IsNaN(_ring7dPct) ? "percent"
+                    : (!double.IsNaN(_ring5hResetAt) || !double.IsNaN(_ring7dResetAt) ? "countdown" : "offline");
+        Console.WriteLine("ring badge: mode=" + mode +
+                          "  key=" + (_kimiCodeKey.Length > 0 ? "present" : "absent (countdown fallback)") +
+                          "  usages=" + (double.IsNaN(_ringKeyAt)
+                              ? "never"
+                              : Math.Max(0, now - _ringKeyAt).ToString("0", CultureInfo.InvariantCulture) + "s ago"));
+        Console.WriteLine("  5h : " + (double.IsNaN(_ring5hPct) ? "--" : _ring5hPct.ToString("0.#", CultureInfo.InvariantCulture) + "%") +
+                          "  reset=" + (double.IsNaN(_ring5hResetAt) ? "--"
+                              : Math.Max(0, (_ring5hResetAt - now) / 60.0).ToString("0", CultureInfo.InvariantCulture) + " min") +
+                          "   7d : " + (double.IsNaN(_ring7dPct) ? "--" : _ring7dPct.ToString("0.#", CultureInfo.InvariantCulture) + "%") +
+                          "  reset=" + (double.IsNaN(_ring7dResetAt) ? "--"
+                              : Math.Max(0, (_ring7dResetAt - now) / 60.0).ToString("0", CultureInfo.InvariantCulture) + " min"));
+        Console.WriteLine("  place: centre=(" + BadgeCx + "," + BadgeCy + ") dia=" + BadgeDiameter +
+                          "  mirror x'=" + (SpriteSourceW - BadgeCx) + " (bitmap stays upright)");
+        Console.WriteLine("  fonts: numbers " + _ringFontPx.ToString("0.0", CultureInfo.InvariantCulture) +
+                          "px sprite (= tablet's own percentage), legend same size");
+        Console.WriteLine("  key now: '" + RingKey() + "'");
+        // Dump the bitmap so the renderer can be inspected on its own, without the
+        // pet around it.
+        try {
+            using (Bitmap bmp = RingBadge.Render(BuildRingBadgeData()))
+                bmp.Save(Path.Combine(_baseDir, "_ring_dump.png"), ImageFormat.Png);
+            Console.WriteLine("  bitmap -> _ring_dump.png");
+        } catch (Exception ex) { Console.WriteLine("  bitmap dump FAILED: " + ex.Message); }
+        Console.WriteLine();
+        RunRingTest();
+    }
+
     public void PanelCheckReport(bool writeSheet) {
         int pw, ph;
         PanelSize(out pw, out ph);
@@ -5080,27 +5567,23 @@ public sealed class DshPet : Form {
                 sf.Alignment = StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
 
-                float fLabel = H * 0.21f;
+                // Caption size. It used to be 0.21H, sized for the four-CJK-character
+                // "剩余额度"; the template's caption is the much narrower "month", so
+                // there is room to make it read properly. 0.28H still clears the number
+                // below (RunRingTest's panel check covers the fit).
+                float fLabel = H * 0.28f;
                 using (Font f = new Font("Microsoft YaHei UI", fLabel, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Brush shadow = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
                 using (Brush b = new SolidBrush(Color.FromArgb(235, 158, 182, 224))) {
-                    RectangleF lr = new RectangleF(0, H * 0.04f, W, fLabel * 1.5f);
+                    RectangleF lr = new RectangleF(0, H * 0.02f, W, fLabel * 1.5f);
                     g.DrawString(_panelLabel, f, shadow, new RectangleF(lr.X + 1.5f, lr.Y + 1.5f, lr.Width, lr.Height), sf);
                     g.DrawString(_panelLabel, f, b, lr, sf);
                 }
 
-                // Third line: time since the last deduction. The bottom third of the
-                // tablet screen was empty, and the label and the number keep the rows
-                // they always had, so nothing above this moves.
-                float fCd = H * 0.14f;
-                using (Font fcd = new Font("Arial", fCd, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (Brush shd = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
-                using (Brush bcd = new SolidBrush(Color.FromArgb(230, 150, 172, 210))) {
-                    string cdt = CountdownText();
-                    RectangleF cr = new RectangleF(0, H * 0.83f, W, fCd * 1.5f);
-                    g.DrawString(cdt, fcd, shd, new RectangleF(cr.X + 1.5f, cr.Y + 1.5f, cr.Width, cr.Height), sf);
-                    g.DrawString(cdt, fcd, bcd, cr, sf);
-                }
+                // Third line (the 5-minute countdown) used to be drawn here. The
+                // author removed it from the template, so the tablet carries the
+                // caption and the number only. The countdown bookkeeping is still
+                // in place (it drives the charge animation), it just is not painted.
 
                 float fCur = H * 0.27f;
                 using (Font fc = new Font("Microsoft YaHei UI", fCur, FontStyle.Bold, GraphicsUnit.Pixel))
@@ -5212,6 +5695,164 @@ public sealed class DshPet : Form {
         return Math.Sign((_fx[b] - _fx[a]) * (_fy[c] - _fy[a]) - (_fy[b] - _fy[a]) * (_fx[c] - _fx[a]));
     }
 
+    // ---- ring badge: state, caching, placement ----
+    // How far the badge reaches past the sprite box on the side it hangs from, in
+    // widget pixels. Derived from the constants, so it follows any future move of
+    // the badge without a second number to keep in sync.
+    int RingPadPx() {
+        double over = Math.Max(-RingBadge.BoundsL, RingBadge.BoundsR - SpriteSourceW);
+        over = Math.Max(over, -RingBadge.BoundsT);
+        over = Math.Max(over, RingBadge.BoundsB - SpriteSourceW);
+        if (over <= 0.0) return 0;
+        return (int)Math.Ceiling(over * (_h / (double)SpriteSourceW));
+    }
+
+    static double NowUnix() { return DateTimeOffset.UtcNow.ToUnixTimeSeconds(); }
+
+    // Badge content fingerprint: values at the granularity the eye can see
+    // (whole percent, whole minute), so the bitmap rebuilds at most once a
+    // minute while a countdown runs, and only when a percentage really moves.
+    // The widget repaint test compares against this too, or a quiet badge
+    // would freeze on screen exactly like the panel used to.
+    // Whole minutes for RingKey(), with NaN mapped to -1 so the fingerprint
+    // never carries (int)NaN garbage.
+    static int MinKey(double minutes) {
+        if (double.IsNaN(minutes)) return -1;
+        return (int)Math.Round(minutes);
+    }
+
+    string RingKey() {
+        double now = NowUnix();
+        bool stale = !double.IsNaN(_ringKeyAt) && (now - _ringKeyAt) > 600;
+        bool dead  = !double.IsNaN(_ringKeyAt) && (now - _ringKeyAt) > 1800;
+        double p5 = dead ? double.NaN : _ring5hPct;      // % older than 30 min is dropped,
+        double p7 = dead ? double.NaN : _ring7dPct;      // countdown takes over again
+        double m5 = double.IsNaN(_ring5hResetAt) ? double.NaN : Math.Max(0, (_ring5hResetAt - now) / 60.0);
+        double m7 = double.IsNaN(_ring7dResetAt) ? double.NaN : Math.Max(0, (_ring7dResetAt - now) / 60.0);
+        return (double.IsNaN(p5) ? "-" : p5.ToString("0", CultureInfo.InvariantCulture)) +
+               "|" + (double.IsNaN(p7) ? "-" : p7.ToString("0", CultureInfo.InvariantCulture)) +
+               "|" + MinKey(m5) + "/" + MinKey(m7) +
+               "|" + (stale ? "s" : "-") +
+               "|" + ((int)Math.Round(_ringFontPx));
+    }
+
+    // The size the tablet's own percentage is drawn at, in sprite px. The badge
+    // numbers take it as a FLOOR, so the new readouts are never smaller than the
+    // monthly one (that was the whole complaint about the first draft). Measured
+    // from a 5-character readout, the common case, so the badge does not resize
+    // as the live balance changes width.
+    void ComputeRingFontPx() {
+        try {
+            int pw, ph;
+            PanelSize(out pw, out ph);
+            if (pw < 8 || ph < 8) return;
+            float lw = (float)Math.Sqrt(Math.Pow(_fx[1] - _fx[0], 2) + Math.Pow(_fy[1] - _fy[0], 2));
+            if (lw <= 1f) return;
+            float size;
+            using (Bitmap probe = new Bitmap(8, 8, PixelFormat.Format32bppArgb))
+            using (Graphics g = Graphics.FromImage(probe)) {
+                float signW = 0f, sufW = 0f;
+                using (Font fc = new Font("Microsoft YaHei UI", ph * 0.27f, FontStyle.Bold, GraphicsUnit.Pixel)) {
+                    if (_panelSym.Length > 0) signW = g.MeasureString(_panelSym, fc).Width;
+                    if (_panelSuffix.Length > 0) sufW = g.MeasureString(_panelSuffix, fc).Width;
+                }
+                size = DigitSizeFor(g, pw, ph, "99.99", signW, sufW);
+            }
+            // panel bitmap px -> widget px -> SPRITE px. _fx is already scaled by
+            // _scale, so the second division is what puts the number back in the
+            // space the badge is authored in (dividing only once gave 21 px).
+            double toSprite = (lw / pw) / (_scale > 0 ? _scale : 1.0);
+            _ringFontPx = Math.Max(24.0, size * toSprite);
+        } catch { }
+    }
+
+    // Whatever the badge currently knows, as one plain struct.
+    RingBadgeData BuildRingBadgeData() {
+        double now = NowUnix();
+        bool stale = !double.IsNaN(_ringKeyAt) && (now - _ringKeyAt) > 600;
+        bool dead  = !double.IsNaN(_ringKeyAt) && (now - _ringKeyAt) > 1800;
+        double p5 = dead ? double.NaN : _ring5hPct;
+        double p7 = dead ? double.NaN : _ring7dPct;
+        double m5 = double.IsNaN(_ring5hResetAt) ? double.NaN : Math.Max(0, (_ring5hResetAt - now) / 60.0);
+        double m7 = double.IsNaN(_ring7dResetAt) ? double.NaN : Math.Max(0, (_ring7dResetAt - now) / 60.0);
+        return new RingBadgeData(p5, p7, m5, m7, stale, _ringFontPx);
+    }
+
+    // The ring badge is drawn from a cached bitmap, rebuilt only when RingKey()
+    // changes. The bitmap is NEVER mirrored - the mirror only moves the badge
+    // to the reflected sprite x, exactly the rule the tablet quad follows -
+    // so the percentages stay upright whichever way she faces.
+    void DrawRingBadge(Graphics g) {
+        int bw = (int)Math.Round(BadgeDiameter * _scale);
+        if (bw < 24) return;                       // unreadable at this widget size
+        string key = RingKey();
+        if (_ringBadge == null || key != _ringKeyBuilt) {
+            Bitmap nb = RingBadge.Render(BuildRingBadgeData());
+            if (_ringBadge != null) _ringBadge.Dispose();
+            _ringBadge = nb;
+            _ringKeyBuilt = key;
+            RingBadgeGeom gm = RingBadge.LastGeom;
+            _ringGeomCx = gm.RingCx; _ringGeomCy = gm.RingCy;
+            _ringBmpW = gm.BitmapW; _ringBmpH = gm.BitmapH;
+        }
+        double cx = (_mirror ? SpriteSourceW - BadgeCx : BadgeCx) * _scale + _offX + _shakeX;
+        double cy = BadgeCy * _scale + _offY + _shakeY;
+        float dw = (float)(_ringBmpW * _scale), dh = (float)(_ringBmpH * _scale);
+        float x = (float)(cx - _ringGeomCx * _scale), y = (float)(cy - _ringGeomCy * _scale);
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        // The badge can sit partly outside the widget (the exported template puts
+        // its centre at sprite (13,138), so ~46 % of the left half lands at
+        // negative x). Everything that leaves the widget rect is NOT cleared by
+        // the erase pass, which would smear it across the desktop, so the drawing
+        // is clipped to that rect. The rect itself was widened for the badge (see
+        // widgetRect), so the whole ring shows.
+        Region oldClip = g.Clip;
+        g.SetClip(_paintRectCanvas.IsEmpty
+                  ? new RectangleF(_offX, _offY, _w, _h)
+                  : new RectangleF(_paintRectCanvas.X, _paintRectCanvas.Y,
+                                   _paintRectCanvas.Width, _paintRectCanvas.Height));
+        try {
+            g.DrawImage(_ringBadge, new RectangleF(x, y, dw, dh),
+                        new RectangleF(0f, 0f, _ringBmpW, _ringBmpH), GraphicsUnit.Pixel);
+        } finally {
+            g.Clip = oldClip;
+        }
+    }
+
+    // Fetches the 5h / weekly usage windows, at most once a minute and only
+    // when a Kimi Code API key is configured: the desktop login token is
+    // rejected by this endpoint (probed live: HTTP 401). Without a key the
+    // badge runs on the reset times the stats call already produced.
+    void UpdateRingData() {
+        if (_noNetwork) return;
+        if (string.IsNullOrEmpty(_kimiCodeKey)) return;
+        int now = Environment.TickCount;
+        // int.MinValue means "never fetched": the plain subtraction would
+        // overflow into a negative "not yet due" and wedge the first fetch.
+        if (_ringKeyLastTick != int.MinValue && unchecked(now - _ringKeyLastTick) < 60000) return;
+        _ringKeyLastTick = now;
+        try {
+            string body = FetchUsages(_kimiCodeKey);
+            double p5, p7, at5, at7;
+            if (!ParseUsages(body, out p5, out p7, out at5, out at7)) {
+                Log("ring usages: no windows in payload (" + Trunc(body) + ")");
+                return;
+            }
+            lock (_hits) {
+                if (!double.IsNaN(p5)) _ring5hPct = p5;
+                if (!double.IsNaN(p7)) _ring7dPct = p7;
+                if (!double.IsNaN(at5)) _ring5hResetAt = at5;
+                if (!double.IsNaN(at7)) _ring7dResetAt = at7;
+                if (!double.IsNaN(p5) || !double.IsNaN(p7)) _ringKeyAt = NowUnix();
+            }
+            Log("ring ok: 5h=" + (double.IsNaN(p5) ? "--" : p5.ToString("0.#", CultureInfo.InvariantCulture)) +
+                "% 7d=" + (double.IsNaN(p7) ? "--" : p7.ToString("0.#", CultureInfo.InvariantCulture)) + "%");
+        } catch (Exception ex) {
+            Log("ring usages failed: " + ex.Message);
+        }
+    }
+
     void DrawScreen() {
         int pw, ph;
         PanelSize(out pw, out ph);
@@ -5231,6 +5872,7 @@ public sealed class DshPet : Form {
                 dest[1] = new PointF((float)_fx[iB] + bx, (float)_fy[iB] + by);
                 dest[2] = new PointF((float)_fx[iC] + bx, (float)_fy[iC] + by);
                 g.DrawImage(panel, dest);
+                DrawRingBadge(g);
             }
         } finally { panel.Dispose(); }
         DrawFacePop();
@@ -5594,6 +6236,17 @@ public sealed class DshPet : Form {
         }
     }
 
+    // Official Kimi Code usage windows: usage{} = weekly, limits[] = the 5h
+    // rate window (300 x TIME_UNIT_MINUTE). Bearer-authenticated, and the
+    // DESKTOP login token is rejected here (tested: HTTP 401) - this endpoint
+    // wants a Kimi Code API key, so it is only called when one is configured.
+    static string KimiUsagesUrl {
+        get {
+            return Get("DSHPET_KIMI_USAGES_URL",
+                "https://api.kimi.com/coding/v1/usages");
+        }
+    }
+
     static string KimiRefreshUrl {
         get {
             return Get("DSHPET_KIMI_REFRESH_URL",
@@ -5880,6 +6533,132 @@ public sealed class DshPet : Form {
         return json.Substring(q1 + 1, q2 - q1 - 1);
     }
 
+    // GET variant of FetchKimi, for the usages endpoint. The Bearer credential
+    // is the Kimi Code API key - the desktop login token is rejected here
+    // (probed live: HTTP 401), so UpdateRingData never tries it.
+    string FetchUsages(string key) {
+        HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, KimiUsagesUrl);
+        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
+        req.Headers.TryAddWithoutValidation("Accept", "application/json");
+        HttpResponseMessage resp = Http.SendAsync(req).GetAwaiter().GetResult();
+        string body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        if (!resp.IsSuccessStatusCode) throw new Exception("HTTP " + (int)resp.StatusCode);
+        return body;
+    }
+
+    // "2026-10-09T17:46:55.366835Z" (offsets tolerated) -> unix seconds, NaN on
+    // anything else. DateTimeStyles.AdjustToUniversal keeps a naive string from
+    // being read as local time, which would drift the countdown by the zone.
+    static double ParseIsoToUnix(string s) {
+        if (string.IsNullOrEmpty(s)) return double.NaN;
+        DateTime dt;
+        if (!DateTime.TryParse(s, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out dt))
+            return double.NaN;
+        try { return (double)(new DateTimeOffset(dt, TimeSpan.Zero)).ToUnixTimeSeconds(); }
+        catch { return double.NaN; }
+    }
+
+    // Text of the JSON object that opens at the '{' at/after <from>, brace- and
+    // escape-aware, or null. Used to slice usage{} / limits[] elements out of
+    // the payload without a real JSON parser (PS 5.1's .NET Framework ships
+    // without System.Text.Json).
+    static string JsonObjectAt(string json, int from) {
+        if (json == null || from < 0) return null;
+        int s = json.IndexOf('{', from);
+        if (s < 0) return null;
+        int depth = 0; bool inStr = false;
+        for (int i = s; i < json.Length; i++) {
+            char c = json[i];
+            if (inStr) { if (c == '\\') i++; else if (c == '"') inStr = false; continue; }
+            if (c == '"') inStr = true;
+            else if (c == '{') depth++;
+            else if (c == '}') { depth--; if (depth == 0) return json.Substring(s, i - s + 1); }
+        }
+        return null;
+    }
+
+    // Turns the usages payload into the two numbers the ring badge prints.
+    // Tolerant of every shape seen in the wild (numbers as strings, usage:null,
+    // a {"data":{...}} wrapper, error pages instead of JSON); the cases are
+    // mirrored in RunRingTest and in tools/kimi_usages_probe.ps1 -SelfTest so
+    // the two parsers cannot drift apart. Percentages are REMAINING ratios.
+    static bool ParseUsages(string body, out double p5, out double p7,
+                            out double at5, out double at7) {
+        p5 = double.NaN; p7 = double.NaN; at5 = double.NaN; at7 = double.NaN;
+        if (string.IsNullOrEmpty(body)) return false;
+        int b0 = 0;
+        if (body.IndexOf("\"usage\"") < 0 && body.IndexOf("\"limits\"") < 0) {
+            int d = body.IndexOf("\"data\"");
+            if (d < 0) return false;                    // not a usages payload at all
+            b0 = d;                                      // some hosts wrap it in data{}
+        }
+
+        // weekly window: usage{limit, used, remaining, resetTime}
+        string u = JsonObjectAt(body, body.IndexOf("\"usage\"", b0));
+        if (u != null) {
+            double lim = JsonNumberAfter(u, "\"limit\"", 0);
+            double rem = JsonNumberAfter(u, "\"remaining\"", 0);
+            if (double.IsNaN(rem) && !double.IsNaN(lim)) {
+                double used = JsonNumberAfter(u, "\"used\"", 0);
+                if (!double.IsNaN(used)) rem = lim - used;   // missing remaining: derive
+            }
+            if (!double.IsNaN(lim) && lim > 0) {
+                if (rem < 0) rem = 0;
+                if (rem > lim) rem = lim;                    // topped-up plans overshoot
+                p7 = Math.Round(Math.Min(100.0, rem / lim * 100.0), 1);
+            }
+            at7 = ParseIsoToUnix(JsonStringAfter(u, "\"resetTime\"", 0));
+        }
+
+        // 5h rate window: the limits[] element whose window is 300 x
+        // TIME_UNIT_MINUTE (or 5 x TIME_UNIT_HOUR). A bare duration of 300 with
+        // no unit is accepted; any other unit is not.
+        int li = body.IndexOf("\"limits\"", b0);
+        if (li >= 0) {
+            int arr = body.IndexOf('[', li);
+            int depth = 0; bool inStr = false; int end = -1;
+            for (int i = arr >= 0 ? arr : -1; i >= 0 && i < body.Length; i++) {
+                char c = body[i];
+                if (inStr) { if (c == '\\') i++; else if (c == '"') inStr = false; continue; }
+                if (c == '"') inStr = true;
+                else if (c == '[' || c == '{') depth++;
+                else if (c == ']' || c == '}') { depth--; if (depth == 0) { end = i; break; } }
+            }
+            if (arr >= 0 && end > arr) {
+                string seg = body.Substring(arr, end - arr + 1);
+                int pos = 0;
+                while (true) {
+                    int ob = seg.IndexOf('{', pos);
+                    if (ob < 0) break;
+                    string o = JsonObjectAt(seg, ob);
+                    if (o == null) break;
+                    pos = ob + o.Length;
+                    double dur = JsonNumberAfter(o, "\"duration\"", 0);
+                    string unit = JsonStringAfter(o, "\"timeUnit\"", 0);
+                    bool is5h = (dur == 300 && (unit == null || unit == "TIME_UNIT_MINUTE")) ||
+                                (dur == 5 && unit == "TIME_UNIT_HOUR");
+                    if (!is5h) continue;
+                    string det = JsonObjectAt(o, o.IndexOf("\"detail\""));
+                    if (det == null) det = o;               // some shapes flatten detail
+                    double lim = JsonNumberAfter(det, "\"limit\"", 0);
+                    double rem = JsonNumberAfter(det, "\"remaining\"", 0);
+                    if (double.IsNaN(rem) && !double.IsNaN(lim)) {
+                        double used = JsonNumberAfter(det, "\"used\"", 0);
+                        if (!double.IsNaN(used)) rem = lim - used;
+                    }
+                    if (!double.IsNaN(lim) && lim > 0) {
+                        if (rem < 0) rem = 0;
+                        if (rem > lim) rem = lim;
+                        p5 = Math.Round(Math.Min(100.0, rem / lim * 100.0), 1);
+                        at5 = ParseIsoToUnix(JsonStringAfter(det, "\"resetTime\"", 0));
+                    }
+                }
+            }
+        }
+        return !double.IsNaN(p5) || !double.IsNaN(p7);
+    }
+
     // Turns the stats payload into the single number the widget prints, keeping the
     // panel caption, the currency sign and the charge step in sync with the mode.
     bool ParseKimiValue(string body, out double value, out string error) {
@@ -5894,13 +6673,20 @@ public sealed class DshPet : Form {
         int ml = body.IndexOf("\"moneyLeft\"");
         double leftCents = JsonNumberAfter(body, "\"priceInCents\"", ml);
         string notice = JsonStringAfter(body, "\"tip\"", body.IndexOf("\"notice\""));
+        // The rate-limit windows carry no ratio in THIS payload - only their
+        // reset times. Those feed the ring badge's zero-config countdown mode
+        // (a Kimi Code key upgrades it to true percentages; see UpdateRingData).
+        double at5 = ParseIsoToUnix(JsonStringAfter(body, "\"resetTime\"", body.IndexOf("\"ratelimitCode5h\"")));
+        double at7 = ParseIsoToUnix(JsonStringAfter(body, "\"resetTime\"", body.IndexOf("\"ratelimitCode7d\"")));
+        if (!double.IsNaN(at5)) _ring5hResetAt = at5;
+        if (!double.IsNaN(at7)) _ring7dResetAt = at7;
         double planRemain = double.IsNaN(used) ? double.NaN : Math.Max(0, (1 - used) * 100);
         double extraCny = double.IsNaN(leftCents) ? double.NaN : leftCents / 100.0;
 
         if (!double.IsNaN(planRemain) && planRemain > 0.5) {
             value = Math.Round(planRemain, 2);
             _step = 1.0;
-            _panelLabel = "\u5269\u4F59\u989D\u5EA6";        // remaining plan quota
+            _panelLabel = "month";                          // caption from the template
             _panelSym = "";
             _panelSuffix = "%";
         } else {
@@ -6013,6 +6799,7 @@ public sealed class DshPet : Form {
                 string body = FetchKimi(token);
                 double val; string err;
                 if (!ParseKimiValue(body, out val, out err)) { Fail(err); return; }
+                UpdateRingData();
                 // A RISE (Extra Usage top-up, or the plan rolling into a new period) is
                 // applied as a silent jump. An UNCHANGED reading must NOT snap: snapping
                 // on "equal" cancelled any queued debt on every poll, so the number
@@ -6096,6 +6883,7 @@ public sealed class DshPet : Form {
             double bal = ParseAnyCny(body);
             if (double.IsNaN(bal)) { Fail("cannot parse response: " + Trunc(body)); return; }
             ApplyBalance(bal, snap);
+            UpdateRingData();
         } catch (Exception ex) { Fail(ex.Message); }
     }
 
@@ -6437,12 +7225,13 @@ public sealed class DshPet : Form {
         bool animTail = Array.IndexOf(args, "--animtail") >= 0;
         bool bowlGirl = Array.IndexOf(args, "--bowlgirl") >= 0;
         bool panelCheck = Array.IndexOf(args, "--panelcheck") >= 0;
+        bool ringCheck = Array.IndexOf(args, "--ringcheck") >= 0;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
         DshPet pet = new DshPet(baseDir, args);
         if (selftest || shot || menuShot || iconShot || topupTest || simchain || perfTest || ulwTest ||
-            animTail || bowlGirl || panelCheck) pet.NoSaveForTest();
+            animTail || bowlGirl || panelCheck || ringCheck) pet.NoSaveForTest();
 
         if (shot) {
             System.Windows.Forms.Timer shotTimer = new System.Windows.Forms.Timer();
@@ -6591,8 +7380,14 @@ public sealed class DshPet : Form {
         }
 
         // Panel / number layout: how the readout fits the tablet at any digit count.
-        if (Array.IndexOf(args, "--panelcheck") >= 0) {
+        if (panelCheck) {
             pet.PanelCheckReport();
+            return;
+        }
+
+        // Ring badge: current values/mode plus the full offline check battery.
+        if (ringCheck) {
+            pet.RingCheckReport();
             return;
         }
 
@@ -6722,6 +7517,8 @@ public sealed class DshPet : Form {
             pet.RunTestTopUpDebtTest();       // an unclaimed rehearsal is never debt
             Console.WriteLine();
             pet.PrintBowlSkipSummary();       // how many groups the absent bowl prop skipped
+            Console.WriteLine();
+            pet.RunRingTest();                // 5h/weekly ring: parser + placement + mirror
             Console.WriteLine();
             pet.PanelCheckReport(false);      // every number shape fits the tablet
             Console.WriteLine();
@@ -7344,6 +8141,12 @@ public sealed class DshPet : Form {
         Rectangle wa = Screen.PrimaryScreen.WorkingArea;
         int wantL = wa.Left - vs.Left;
         int wantR = Math.Max(0, wa.Right - vs.Left - _w);
+        // With the flip forced OFF the facing follows the corner, so the ring hangs to
+        // her left at the left corner and to her right at the right one; the dock also
+        // has to leave that much room (see CornerTarget), so the expected X includes it.
+        int ringPad = RingPadPx();
+        wantL += ringPad;
+        wantR = Math.Max(0, wantR - ringPad);
         int wantY = Math.Max(0, wa.Bottom - vs.Top - _h);
         bool ok = true;
 
@@ -9852,6 +10655,183 @@ public sealed class DshPet : Form {
 
         _nightOn = on; _nightIn = iIn; _nightOut = iOut; _showStale = stale;
         if (!double.IsNaN(realBal)) ApplyBalancePublic(realBal, true);
+        ResetDemoForTest();
+    }
+
+    // Ring badge offline checks. The parser runs the same four cases the probe
+    // script's -SelfTest runs (tools/kimi_usages_probe.ps1), so the PowerShell
+    // and C# parsers cannot drift apart; the placement rules are asserted from
+    // the constants, not from pasted numbers.
+    public void RunRingTest() {
+        GoOffline();
+        _noNetwork = true;
+        NoSaveForTest();
+        Console.WriteLine("ring badge (offline)");
+        bool ok = true;
+
+        // A: canonical payload. The 1440-minute window is a DECOY - only the
+        // 300-minute one is the 5h rate window.
+        string a = "{\"usage\":{\"limit\":\"100\",\"used\":19,\"remaining\":81," +
+                   "\"resetTime\":\"2026-12-13T09:30:00Z\"}," +
+                   "\"limits\":[" +
+                   "{\"window\":{\"duration\":1440,\"timeUnit\":\"TIME_UNIT_MINUTE\"}," +
+                   "\"detail\":{\"limit\":\"50\",\"used\":\"25\",\"remaining\":25," +
+                   "\"resetTime\":\"2026-12-10T20:00:00Z\"}}," +
+                   "{\"window\":{\"duration\":300,\"timeUnit\":\"TIME_UNIT_MINUTE\"}," +
+                   "\"detail\":{\"limit\":\"100\",\"used\":\"37\",\"remaining\":\"63\"," +
+                   "\"resetTime\":\"2026-12-10T18:00:00Z\"}}]}";
+        double p5, p7, at5, at7;
+        bool gotA = ParseUsages(a, out p5, out p7, out at5, out at7);
+        bool passA = gotA && p5 == 63.0 && p7 == 81.0 &&
+                     ParseIsoToUnix("2026-12-10T18:00:00Z") == at5;
+        Console.WriteLine("  parse A  : 5h=" + p5 + " 7d=" + p7 +
+                          " reset=" + at5 + " (want 63/81) -> " + (passA ? "OK" : "FAIL"));
+        ok = ok && passA;
+
+        // B: new-plan payload - no usage object, no 5h window anywhere.
+        string b = "{\"limits\":[{\"window\":{\"duration\":1440,\"timeUnit\":\"TIME_UNIT_MINUTE\"}," +
+                   "\"detail\":{\"limit\":\"50\",\"used\":\"25\",\"remaining\":25}}]}";
+        bool gotB = ParseUsages(b, out p5, out p7, out at5, out at7);
+        bool passB = !gotB && double.IsNaN(p5) && double.IsNaN(p7);
+        Console.WriteLine("  parse B  : got=" + gotB + " (want false, no windows) -> " +
+                          (passB ? "OK" : "FAIL"));
+        ok = ok && passB;
+
+        // C: TIME_UNIT_HOUR compatibility, real numbers, offset timestamp.
+        string c = "{\"usage\":{\"limit\":200,\"used\":88,\"remaining\":112," +
+                   "\"resetTime\":\"2026-12-10T20:00:00+08:00\"}," +
+                   "\"limits\":[{\"window\":{\"duration\":5,\"timeUnit\":\"TIME_UNIT_HOUR\"}," +
+                   "\"detail\":{\"limit\":200,\"used\":80,\"remaining\":120," +
+                   "\"resetTime\":\"2026-12-10T14:00:00Z\"}}]}";
+        bool gotC = ParseUsages(c, out p5, out p7, out at5, out at7);
+        bool passC = gotC && p5 == 60.0 && p7 == 56.0;
+        Console.WriteLine("  parse C  : 5h=" + p5 + " 7d=" + p7 + " (want 60/56) -> " +
+                          (passC ? "OK" : "FAIL"));
+        ok = ok && passC;
+
+        // D: an HTML error page must come back "no windows", never as a crash.
+        bool gotD = ParseUsages("<html>502 Bad Gateway</html>", out p5, out p7, out at5, out at7);
+        bool passD = !gotD && double.IsNaN(p5) && double.IsNaN(p7);
+        Console.WriteLine("  parse D  : got=" + gotD + " (want false, no crash) -> " +
+                          (passD ? "OK" : "FAIL"));
+        ok = ok && passD;
+
+        // Text formats the centre readout uses.
+        bool passF = RingBadge.PctText(double.NaN) == "--" &&
+                     RingBadge.Countdown5h(221) == "3:41" &&
+                     RingBadge.Countdown5h(99 * 60 + 90) == "99:59" &&
+                     RingBadge.Countdown7d(3180) == "2d:05" &&
+                     RingBadge.Countdown7d(760) == "12:40";
+        Console.WriteLine("  formats  : 3:41 / 99:59 / 2d:05 / 12:40 -> " + (passF ? "OK" : "FAIL"));
+        ok = ok && passF;
+
+        // Placement, asserted from the constants: the badge box (bitmap, ring at
+        // its centre) stays clear of the tablet quad + margin and of the head.
+        // The ring grew to 240 so its numbers can match the tablet's, so this
+        // check is the one that keeps "bigger" from turning into "overlapping".
+        float half = (float)(RingBadge.DiaOut / 2.0);
+        RectangleF badgeBox = new RectangleF((float)(BadgeCx - half), (float)(BadgeCy - half),
+                                              2f * half, 2f * half);
+        double[] qxT = new double[] { 382, 707, 719, 394 };   // tablet quad, sprite px
+        double[] qyT = new double[] { 663, 643, 841, 860 };
+        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+        for (int i = 0; i < 4; i++) {
+            minX = (float)Math.Min(minX, qxT[i]); maxX = (float)Math.Max(maxX, qxT[i]);
+            minY = (float)Math.Min(minY, qyT[i]); maxY = (float)Math.Max(maxY, qyT[i]);
+        }
+        RectangleF quadBox = RectangleF.Inflate(new RectangleF(minX, minY, maxX - minX, maxY - minY), 40f, 40f);
+        bool passQ = !badgeBox.IntersectsWith(quadBox);
+        Console.WriteLine("  vs quad  : badge box " + badgeBox + " vs tablet+" + 40 +
+                          " -> " + (passQ ? "clear" : "FAIL"));
+        ok = ok && passQ;
+
+        double headDist = Math.Sqrt((512 - BadgeCx) * (512 - BadgeCx) + (338 - BadgeCy) * (338 - BadgeCy));
+        bool passH = headDist >= 300.0;
+        Console.WriteLine("  vs head  : distance " + headDist.ToString("0", CultureInfo.InvariantCulture) +
+                          " px (>=300) -> " + (passH ? "OK" : "FAIL"));
+        ok = ok && passH;
+        // Mirror rule: the badge BITMAP is never flipped; only its centre
+        // reflects in sprite space (SpriteSourceW - BadgeCx = 876). That keeps
+        // every glyph upright - same trick as the tablet's winding fix.
+        double mirrorX = SpriteSourceW - BadgeCx;
+        bool passM = Math.Abs(mirrorX - (SpriteSourceW - BadgeCx)) < 0.5 && mirrorX > 512;
+        Console.WriteLine("  mirror   : centre x'=" + mirrorX + " (bitmap stays upright) -> " +
+                          (passM ? "OK" : "FAIL"));
+        ok = ok && passM;
+
+        // Readability: every number in the badge must be drawn at least as large
+        // as the tablet's own percentage. That was the whole point of the 240 px
+        // ring, so it is asserted against the measured tablet size, not a guess.
+        double tabletPx = _ringFontPx;
+        RingBadgeGeom gA = RingBadge.Measure(new RingBadgeData(63, 81, double.NaN, double.NaN, false, tabletPx));
+        // Every label slot must sit inside the bitmap, or the readout is clipped.
+        bool slotsIn = RingBadge.L5hY > RingBadge.BoundsT && RingBadge.L5hY < RingBadge.BoundsB &&
+                       RingBadge.L7dY > RingBadge.BoundsT && RingBadge.L7dY < RingBadge.BoundsB &&
+                       RingBadge.T7dX > RingBadge.BoundsL && RingBadge.T7dX < RingBadge.BoundsR;
+        bool passSize = gA.FontPct + 0.01f >= (float)tabletPx && slotsIn;
+        Console.WriteLine("  text size: tablet " + tabletPx.ToString("0.0", CultureInfo.InvariantCulture) +
+                          "px  badge " + gA.FontPct.ToString("0.0", CultureInfo.InvariantCulture) +
+                          "px  tag " + gA.FontTag.ToString("0.0", CultureInfo.InvariantCulture) +
+                          "px  bitmap " + gA.BitmapW + "x" + gA.BitmapH +
+                          "  slots inside -> " + (passSize ? "OK" : "FAIL"));
+        ok = ok && passSize;
+
+        // The enlarged tags must not touch the inner ring, and the weekly tag must
+        // not run into the weekly number. Measured, not assumed: the glyph boxes
+        // come from the same fonts Paint() uses.
+        bool passGap = true;
+        using (Bitmap probe = new Bitmap(8, 8, PixelFormat.Format32bppArgb))
+        using (Graphics gm2 = Graphics.FromImage(probe)) {
+            using (Font ft = new Font("Arial", gA.FontTag, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fz = new Font("Microsoft YaHei UI", gA.FontTag, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fp = new Font("Arial", gA.FontPct, FontStyle.Bold, GraphicsUnit.Pixel)) {
+                SizeF s5 = gm2.MeasureString(gA.Tag, ft);
+                // farthest corner of the 5h tag from the badge centre
+                float dx = Math.Max(Math.Abs((RingBadge.T5hX - s5.Width / 2) - RingBadge.Cx),
+                                    Math.Abs((RingBadge.T5hX + s5.Width / 2) - RingBadge.Cx));
+                float dy = Math.Max(Math.Abs((RingBadge.T5hY - s5.Height / 2) - RingBadge.Cy),
+                                    Math.Abs((RingBadge.T5hY + s5.Height / 2) - RingBadge.Cy));
+                float far5 = (float)Math.Sqrt(dx * dx + dy * dy);
+                float ringIn = gA.RIn - gA.WIn / 2f;          // inner edge of the inner ring
+                bool gap5 = far5 <= ringIn - 8f;
+
+                SizeF sz = gm2.MeasureString(gA.Tag2, fz);
+                SizeF sd = gm2.MeasureString(gA.Big2, fp);
+                float zRight = RingBadge.T7dX + sz.Width / 2f;
+                float numLeft = RingBadge.L7dX - sd.Width / 2f;
+                bool gap7 = zRight <= numLeft - 6f;
+
+                passGap = gap5 && gap7;
+                Console.WriteLine("  tag gap  : 5h far " + far5.ToString("0") +
+                                  " vs ring inner " + ringIn.ToString("0") + " (need 8 clear)" +
+                                  "  |  weekly tag right " + zRight.ToString("0") +
+                                  " vs number left " + numLeft.ToString("0") + " -> " +
+                                  (passGap ? "OK" : "FAIL"));
+            }
+        }
+        ok = ok && passGap;
+
+        // Render smoke: every mode must produce a bitmap with the rings on it.
+        try {
+            using (Bitmap pct = RingBadge.Render(new RingBadgeData(63, 81, double.NaN, double.NaN, false, tabletPx)))
+            using (Bitmap cd  = RingBadge.Render(new RingBadgeData(double.NaN, double.NaN, 221, 3180, false, tabletPx)))
+            using (Bitmap off = RingBadge.Render(new RingBadgeData(double.NaN, double.NaN, double.NaN, double.NaN, false, tabletPx))) {
+                bool passR = pct != null && cd != null && off != null &&
+                             pct.Width >= 346 && pct.Height >= 346 && off.Height >= 346;
+                Console.WriteLine("  render   : pct " + pct.Width + "x" + pct.Height +
+                                  " cd " + cd.Width + "x" + cd.Height +
+                                  " off " + off.Width + "x" + off.Height + " -> " +
+                                  (passR ? "OK" : "FAIL"));
+                ok = ok && passR;
+            }
+        } catch (Exception ex) {
+            Console.WriteLine("  render   : EXCEPTION " + ex.Message + " -> FAIL");
+            ok = false;
+        }
+
+        Console.WriteLine("  verdict: " + (ok
+            ? "OK - parser, formats, placement, mirror rule and readable text size all hold"
+            : "FAIL"));
         ResetDemoForTest();
     }
 

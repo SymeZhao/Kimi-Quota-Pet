@@ -5449,7 +5449,7 @@ public sealed class DshPet : Form {
         string mode = !double.IsNaN(_ring5hPct) || !double.IsNaN(_ring7dPct) ? "percent"
                     : (!double.IsNaN(_ring5hResetAt) || !double.IsNaN(_ring7dResetAt) ? "countdown" : "offline");
         Console.WriteLine("ring badge: mode=" + mode +
-                          "  key=" + (_kimiCodeKey.Length > 0 ? "present" : "absent (countdown fallback)") +
+                          "  key=" + (RingSource() == "none" ? "absent (countdown fallback)" : RingSource()) +
                           "  usages=" + (double.IsNaN(_ringKeyAt)
                               ? "never"
                               : Math.Max(0, now - _ringKeyAt).ToString("0", CultureInfo.InvariantCulture) + "s ago"));
@@ -5824,16 +5824,51 @@ public sealed class DshPet : Form {
     // when a Kimi Code API key is configured: the desktop login token is
     // rejected by this endpoint (probed live: HTTP 401). Without a key the
     // badge runs on the reset times the stats call already produced.
+    // Kimi Code's own OAuth credentials: ~/.kimi-code/credentials/kimi-code.json.
+    // Its access token works for the usages endpoint (5h / week) but NOT for the
+    // membership stats call - probed live: HTTP 401, "signing method ES256 is
+    // invalid" - so the ring prefers it and the monthly figure still comes from
+    // the desktop session (which self-refreshes when that app is closed).
+    string KimiCodeCredsPath {
+        get {
+            return Get("DSHPET_KIMI_CODE_CREDS", Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".kimi-code", "credentials", "kimi-code.json"));
+        }
+    }
+
+    string ReadKimiCodeCredToken() {
+        try {
+            string p = KimiCodeCredsPath;
+            if (!File.Exists(p)) return null;
+            string txt = File.ReadAllText(p);
+            double exp = JsonNumberAfter(txt, "\"expires_at\"", 0);
+            if (!double.IsNaN(exp) && exp <= NowUnix() + 30) return null;   // Kimi Code refreshes it
+            string t = JsonStringAfter(txt, "\"access_token\"", 0);
+            return string.IsNullOrEmpty(t) ? null : t;
+        } catch { return null; }
+    }
+
+    // Which credential the ring is using right now, for diagnostics.
+    string RingSource() {
+        if (ReadKimiCodeCredToken() != null) return "kimi-code oauth";
+        if (!string.IsNullOrEmpty(_kimiCodeKey)) return "api key";
+        return "none";
+    }
+
     void UpdateRingData() {
         if (_noNetwork) return;
-        if (string.IsNullOrEmpty(_kimiCodeKey)) return;
+        string oauth = ReadKimiCodeCredToken();
+        string ringCred = oauth != null ? oauth : _kimiCodeKey;
+        if (string.IsNullOrEmpty(ringCred)) return;
         int now = Environment.TickCount;
         // int.MinValue means "never fetched": the plain subtraction would
         // overflow into a negative "not yet due" and wedge the first fetch.
         if (_ringKeyLastTick != int.MinValue && unchecked(now - _ringKeyLastTick) < 60000) return;
         _ringKeyLastTick = now;
+        string srcTag = oauth != null ? "kimi-code oauth" : "api key";
         try {
-            string body = FetchUsages(_kimiCodeKey);
+            string body = FetchUsages(ringCred);
             double p5, p7, at5, at7;
             if (!ParseUsages(body, out p5, out p7, out at5, out at7)) {
                 Log("ring usages: no windows in payload (" + Trunc(body) + ")");
@@ -5847,7 +5882,8 @@ public sealed class DshPet : Form {
                 if (!double.IsNaN(p5) || !double.IsNaN(p7)) _ringKeyAt = NowUnix();
             }
             Log("ring ok: 5h=" + (double.IsNaN(p5) ? "--" : p5.ToString("0.#", CultureInfo.InvariantCulture)) +
-                "% 7d=" + (double.IsNaN(p7) ? "--" : p7.ToString("0.#", CultureInfo.InvariantCulture)) + "%");
+                "% 7d=" + (double.IsNaN(p7) ? "--" : p7.ToString("0.#", CultureInfo.InvariantCulture)) + "%" +
+                " via " + srcTag);
         } catch (Exception ex) {
             Log("ring usages failed: " + ex.Message);
         }
@@ -6394,6 +6430,30 @@ public sealed class DshPet : Form {
         } catch { return 0; }
     }
 
+    // The access and refresh tokens are the same shape and carry the same claims;
+    // only "typ" tells them apart ("access" vs "refresh"). Without this check a
+    // refresh token that the positional harvester paired with an access_token key
+    // was accepted as an access token - it lives ~90 days, so it beat every real
+    // token on exp and the membership API answered 401.
+    static string JwtTyp(string token) {
+        try {
+            string[] parts = token.Split('.');
+            if (parts.Length < 2) return null;
+            string p = parts[1].Replace('-', '+').Replace('_', '/');
+            while (p.Length % 4 != 0) p += "=";
+            string json = Encoding.UTF8.GetString(Convert.FromBase64String(p));
+            int i = json.IndexOf("\"typ\"");
+            if (i < 0) return null;
+            i = json.IndexOf(':', i);
+            if (i < 0) return null;
+            int q1 = json.IndexOf('"', i);
+            if (q1 < 0) return null;
+            int q2 = json.IndexOf('"', q1 + 1);
+            if (q2 < 0) return null;
+            return json.Substring(q1 + 1, q2 - q1 - 1);
+        } catch { return null; }
+    }
+
     // Newest still-valid access_token across the leveldb files (newest file first).
     string ReadKimiToken() {
         string explicitToken = Get("DSHPET_KIMI_TOKEN", "");
@@ -6407,6 +6467,7 @@ public sealed class DshPet : Form {
         });
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         string best = null;
+        string bestFile = "?";
         long bestExp = 0;
         string bestRefresh = null;
         long bestRefreshExp = 0;
@@ -6421,20 +6482,30 @@ public sealed class DshPet : Form {
                 // Compacted (.ldb) files carry no WAL framing - harvest them positionally.
                 if (at.Count == 0) at = HarvestTokens(bytes, "access_token");
                 if (rt.Count == 0) rt = HarvestTokens(bytes, "refresh_token");
+                string fileBest = null;
+                long fileBestExp = 0;
                 foreach (string tok in at) {
                     seen++;
+                    if (JwtTyp(tok) == "refresh") { expired++; continue; }
                     long exp = JwtExp(tok);
                     if (exp <= now + 20) { expired++; continue; }
-                    if (exp > bestExp) { bestExp = exp; best = tok; }
+                    if (exp > fileBestExp) { fileBestExp = exp; fileBest = tok; }
                 }
                 foreach (string r in rt) {
                     long rexp = JwtExp(r);
                     if (rexp > bestRefreshExp) { bestRefreshExp = rexp; bestRefresh = r; }
                 }
+                // The files are ordered newest-first, and the FIRST file that yields a
+                // still-valid access token wins - do not let an older compacted .ldb
+                // outrank the fresh WAL record. Taking the max exp across every file
+                // did exactly that: 001679.ldb held a long-lived token (exp ~89 days)
+                // that beat the real 15-minute access token in 001680.log, so the pet
+                // sent a token the membership API rejects with HTTP 401.
+                if (fileBest != null) { bestExp = fileBestExp; best = fileBest; bestFile = f; break; }
             } catch { }
         }
         if (best != null) {
-            _tokenInfo = "token ok, " + (bestExp - now) + "s left";
+            _tokenInfo = "token ok, " + (bestExp - now) + "s left from " + bestFile;
             return best;
         }
         // Nothing usable from the app. The app only mints a new access_token while it
@@ -7108,7 +7179,7 @@ public sealed class DshPet : Form {
     void Fail(string why) {
         lock (_hits) { _connected = false; _status = S_LOADING; _lastPollResult = why; }
         MarkStale(null);
-        Log("poll FAILED: " + why);
+        Log("poll FAILED: " + why + (_tokenInfo.Length > 0 ? " [" + _tokenInfo + "]" : ""));
         _dirty = true;
     }
 

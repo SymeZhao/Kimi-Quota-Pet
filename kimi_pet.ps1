@@ -144,6 +144,7 @@ public class RingBadgeGeom
     public bool Dim7d;
     public double Frac5h;      // 0..1 remaining ratio actually drawn
     public double Frac7d;
+    public double Frac5hTime;  // 0..1 remaining-TIME ratio of the 5h window; < 0 = unknown
 }
 
 public static class RingBadge
@@ -157,40 +158,48 @@ public static class RingBadge
     // The weekly number now lives INSIDE the hole, under the 5h one, instead of
     // on a legend strip beneath the ring. That strip was the actual overlap:
     // measured against sprite.png, the ring's disc sits on 8 % of the character
-    // but the strip below it sat on 38 % of her shoulder, and putting the strip
-    // beside the ring was worse still (78 %, her hair). Two rows inside a 246 px
-    // hole is what 346 / 20 / 18 / 132 buys, and the badge stays square, so the
-    // whole thing fits the empty top-left corner.
-    public const float DiaOut = 346f;
-    public const float WOut = 20f;
+    // Only the 5h ring is drawn now: the weekly outer ring was removed on
+    // request, and then its readouts too. DiaOut is the outer diameter of the
+    // remaining ring and is also the plate size - the plate used to match the
+    // weekly ring (346), which after that ring was gone showed as a black rim
+    // around the 5h ring.
+    public const float DiaOut = 282f;              // 2 * (RIn + WIn/2)
+    public const float WOut = 20f;                 // weekly ring width, no longer drawn
     public const float WIn = 18f;
     public const float RIn = 132f;                 // -> hole dia 246 px
+    // Thin rim ("binding edge") around the 5h ring: a light hairline circle just
+    // outside the ring / plate edge (141), so the badge gets a finished outline.
+    public const float RimR = 142.6f;              // stroke centreline radius
+    public const float RimW = 2.6f;                // stroke width, sprite px
 
     // ---- placement, transcribed from the author's exported template ----------
-    // art/preview/quota_rings/kimi_quota_template_asis.svg is the authority now.
-    // Measured from it: the plate is centred at sprite (13,138) and the four text
-    // runs sit where the author put them - the 5h readout up inside the ring, and
-    // the weekly readout plus both tags pulled OUT past the ring. Nothing here is
-    // centred by a rule any more; these are the author's coordinates.
+    // art/preview/quota_rings/kimi_quota_template_asis.svg was the authority.
+    // Measured from it: the badge is centred at sprite (13,138) and the 5h
+    // readout sits up inside the ring; the weekly readout and both tags were
+    // pulled out below the ring by the author - the weekly ones are no longer
+    // drawn (removed 2026-12-23), so only the 5h slots remain.
     public const float Cx = 13f;
     public const float Cy = 138f;
 
-    // Bitmap bounds in sprite space: the union of plate and every label, so no
-    // readout is ever clipped.
-    public const float BoundsL = -192f;
-    public const float BoundsT = -44f;
-    public const float BoundsR = 194f;
-    public const float BoundsB = 406f;
+    // Bitmap bounds in sprite space: plate + the thin rim outside the ring, plus
+    // a 1 px margin for the antialiased edge. They used to also cover the weekly
+    // labels hanging below the ring; with those gone the bitmap - and the dock
+    // padding derived from it - shrink back to the badge itself.
+    public const float BoundsL = -133f;
+    public const float BoundsT = -8f;
+    public const float BoundsR = 159f;
+    public const float BoundsB = 284f;
 
     // Label slots, sprite coords of the glyph-run CENTRE (from the export bboxes).
     public const float L5hX = 14.8f,   L5hY = 120.9f;    // "87%"
     public const float T5hX = 21.75f,  T5hY = 205.7f;    // "5h"
-    public const float L7dX = 11.45f,  L7dY = 359.9f;    // "66%"  - outside the ring
-    public const float T7dX = -125.75f, T7dY = 360.75f;  // CJK tag - outside the ring
 
     public static readonly Color PlateFill = Color.FromArgb(190, 28, 28, 32);
     public static readonly Color TrackCol  = Color.FromArgb(115, 255, 255, 255);  // ~45 %
     public static readonly Color Col5h     = Color.FromArgb(255, 126, 200, 255);  // #7EC8FF
+    public static readonly Color TickOutline = Color.FromArgb(250, 16, 16, 20);   // dark rim of the time tick
+    public static readonly Color TickCore    = Color.FromArgb(255, 250, 251, 255); // bright needle inside it
+    public static readonly Color RimCol      = Color.FromArgb(236, 224, 230, 241); // silver rim around the ring
     public static readonly Color Col7d     = Color.FromArgb(255, 255, 184, 107);  // #FFB86B
     public static readonly Color TextMain  = Color.FromArgb(255, 240, 246, 255);  // #F0F6FF
     public static readonly Color Text7d    = Color.FromArgb(255, 255, 228, 205);  // warm white
@@ -258,6 +267,12 @@ public static class RingBadge
         gm.Dim7d = d.Stale || !d.Has7d;
         gm.Frac5h = d.Has5h ? Clamp01(d.P5h / 100.0) : 0.0;
         gm.Frac7d = d.Has7d ? Clamp01(d.P7d / 100.0) : 0.0;
+        // Where the 5h window stands in time, on the same remaining-fraction
+        // scale as Frac5h: minutes left / 300. Drawn as a small radial tick on
+        // the ring so the arc (quota left) and the tick (time left) can be
+        // compared at a glance; negative = no reset time known, no tick.
+        gm.Frac5hTime = (!double.IsNaN(d.MinTo5hReset) && d.MinTo5hReset >= 0.0)
+            ? Clamp01(d.MinTo5hReset / 300.0) : -1.0;
 
         // Per-ring mode: a ring with a percentage shows it, a ring with only a
         // reset time shows the countdown, neither -> "--". Whole-badge fallback
@@ -322,9 +337,7 @@ public static class RingBadge
     static void Paint(Graphics g, RingBadgeGeom gm)
     {
         float cx = gm.RingCx, cy = gm.RingCy;
-        float rOut = (gm.DiaOut - gm.WOut) / 2f;      // stroke centreline radius
         float rIn = gm.RIn;
-        RectangleF boxOut = new RectangleF(cx - rOut, cy - rOut, rOut * 2f, rOut * 2f);
         RectangleF boxIn = new RectangleF(cx - rIn, cy - rIn, rIn * 2f, rIn * 2f);
 
         // 1. dark translucent plate under everything
@@ -332,30 +345,36 @@ public static class RingBadge
         using (Brush b = new SolidBrush(PlateFill))
             g.FillEllipse(b, cx - rp, cy - rp, rp * 2f, rp * 2f);
 
-        // 2. full tracks (white ~45 %), dim mode simply leaves these as the only ring
-        using (Pen p = new Pen(TrackCol, gm.WOut)) g.DrawEllipse(p, boxOut);
+        // 2. The weekly (outer) ring is gone: its track and orange arc are not
+        //    drawn, and its two readouts (the weekly % and the CJK tag below the
+        //    ring) were removed too. The 5h ring's full track comes first - in
+        //    dim mode it is what is left.
         using (Pen p = new Pen(TrackCol, gm.WIn)) g.DrawEllipse(p, boxIn);
 
-        // 3. remaining-quota arcs, 12 o'clock, clockwise
-        if (!gm.Dim7d) DrawRemArc(g, boxOut, gm.WOut, gm.Frac7d, Col7d);
+        // 3. remaining-quota arc of the 5h ring, 12 o'clock, clockwise
         if (!gm.Dim5h) DrawRemArc(g, boxIn, gm.WIn, gm.Frac5h, Col5h);
 
-        // 4. the four readouts, each at the spot the author put it in the template:
-        // the 5h number inside the ring, the weekly number and both tags pulled out
-        // past the ring. Drawn centred on the glyph-run centres measured from that
-        // export, so no layout rule can drift away from the design again.
+        // 3b. time tick: where the 5h window stands, on the same 12-o'clock /
+        //     clockwise, remaining-fraction scale as the arc (reset left / 5 h).
+        //     Arc reaching further than the tick = quota left ahead of time left.
+        //     Drawn only when a reset time is known; sits on top of ring + plate.
+        if (gm.Frac5hTime >= 0.0) DrawTimeTick(g, cx, cy, rIn, gm.WIn, gm.Frac5hTime);
+
+        // 3c. thin light rim around the outside of the ring ("binding edge"),
+        //     a full circle just beyond the plate edge. Sits over the tick's
+        //     outer cap too, which is fine: the tick is drawn before it.
+        using (Pen pr = new Pen(RimCol, RimW))
+            g.DrawEllipse(pr, cx - RimR, cy - RimR, RimR * 2f, RimR * 2f);
+
+        // 4. the two readouts left: the 5h number inside the ring and its tag
+        // under it, both at the spots measured from the author's template.
         using (Font fp = new Font("Arial", gm.FontPct, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (Font ft = new Font("Microsoft YaHei UI", gm.FontTag, FontStyle.Bold, GraphicsUnit.Pixel))
         using (Font fa = new Font("Arial", gm.FontTag, FontStyle.Bold, GraphicsUnit.Pixel))
         {
             Color c5 = gm.Dim5h ? Color.FromArgb(200, 150, 180, 205) : TextMain;
             Color t5 = gm.Dim5h ? Color.FromArgb(200, 150, 180, 205) : Col5h;
-            Color c7 = gm.Dim7d ? Color.FromArgb(200, 210, 214, 224) : Text7d;
-            Color t7 = gm.Dim7d ? Color.FromArgb(200, 210, 214, 224) : Col7d;
             SlotText(g, gm.Big,  fp, c5, L5hX, L5hY);
             SlotText(g, gm.Tag,  fa, t5, T5hX, T5hY);
-            SlotText(g, gm.Big2, fp, c7, L7dX, L7dY);
-            SlotText(g, gm.Tag2, ft, t7, T7dX, T7dY);
         }
     }
 
@@ -423,6 +442,34 @@ public static class RingBadge
             p.EndCap = LineCap.Round;
             if (frac >= 0.999) g.DrawEllipse(p, box);
             else g.DrawArc(p, box, -90f, (float)(360.0 * frac));
+        }
+    }
+
+    // Radial tick on the 5h ring marking the window's time progress. `frac` is
+    // the REMAINING-time fraction 0..1, drawn on the same origin/direction as
+    // DrawRemArc (12 o'clock, clockwise) so the two can be compared directly.
+    // Two passes: a wide dark rim over the whole ring width plus a bright white
+    // needle in its middle, so it reads on the cyan arc, the pale track and the
+    // dark plate alike (the first dark-only 5 px version was too easy to miss).
+    // Spans r = 114 .. 141: a little way into the hole, flush with the plate's
+    // outer edge, so it never pokes out of the plate or gets clipped.
+    static void DrawTimeTick(Graphics g, float cx, float cy, float rIn, float win, double frac)
+    {
+        double ang = (-90.0 + 360.0 * frac) * Math.PI / 180.0;
+        float cs = (float)Math.Cos(ang), sn = (float)Math.Sin(ang);
+        float inner = rIn - win / 2f - 11f;    // 112: 11 px into the hole (5h tag clears at 106)
+        float outer = rIn + win / 2f;          // 141: outer edge of ring and plate
+        using (Pen p = new Pen(TickOutline, 14.0f))
+        using (Pen c = new Pen(TickCore, 7.0f))
+        {
+            p.StartCap = LineCap.Round;
+            p.EndCap = LineCap.Round;
+            c.StartCap = LineCap.Round;
+            c.EndCap = LineCap.Round;
+            float a0 = inner + 7.0f, a1 = outer - 7.0f;     // cap radius 7
+            g.DrawLine(p, cx + a0 * cs, cy + a0 * sn, cx + a1 * cs, cy + a1 * sn);
+            float b0 = inner + 3.5f, b1 = outer - 3.5f;     // cap radius 3.5
+            g.DrawLine(c, cx + b0 * cs, cy + b0 * sn, cx + b1 * cs, cy + b1 * sn);
         }
     }
 
@@ -1129,10 +1176,6 @@ public sealed class DshPet : Form {
     int _nightProbeAt;               // TickCount of the last clock read
     const int NightProbeMs = 30000;
     string _tokenInfo = "";                          // why the last token read failed/succeeded
-    Bitmap _faceFlat = null;                         // optional close-up art (face.png)
-    int _faceAtMs = 0;                               // TickCount when the pop started
-    const int FaceDurMs = 1350;                      // how long the pop stays on screen
-    volatile bool _faceWant = false;                 // poll thread: the quota went up
     bool _showStale = false;                         // last poll failed -> panel prints "--"
     bool _wasConnected = true;                       // so the warning cue plays only once
     SoundPool _warnSound = null;                     // quiet cue when the read breaks
@@ -1164,12 +1207,13 @@ public sealed class DshPet : Form {
     // (170.33, 35), i.e. sprite-local (13, 138). Their arrangement is authoritative
     // now, so these numbers are transcribed rather than chosen.
     const double BadgeCx = 13.0, BadgeCy = 138.0;     // sprite px
-    const double BadgeDiameter = 346.0;              // sprite px, outer ring plate
+    const double BadgeDiameter = 282.0;              // sprite px, 5h ring = plate outer dia
     double _ringFontPx = 64.0;                       // numbers, sprite px (matches tablet)
     double _ring5hPct = double.NaN;                  // remaining %, NaN = unknown
     double _ring7dPct = double.NaN;
     double _ring5hResetAt = double.NaN;               // unix sec, NaN = unknown
     double _ring7dResetAt = double.NaN;
+    double _planResetAt = double.NaN;                // month window end, subscriptionBalance.expireTime (unix sec), NaN = unknown
     double _ringKeyAt = double.NaN;                  // when the % reading landed
     int _ringKeyLastTick = int.MinValue;              // usages fetch cooldown anchor
     string _kimiCodeKey = "";                        // optional Kimi Code API key
@@ -1530,6 +1574,10 @@ public sealed class DshPet : Form {
             if (!b.On) continue;
             sb.Append('|').Append(b.DistText).Append(b.ClosureText).Append(b.AltText);
         }
+        // The month bar's time tick creeps every minute; without this the panel
+        // would freeze between polls whenever the balance text does not change.
+        if (_panelSuffix.Length > 0 && !double.IsNaN(_planResetAt))
+            sb.Append('|').Append((long)(NowUnix() / 60));
         return sb.ToString();
     }
     // DSHPET_ULWBLT=0 falls back to building an HBITMAP for every push; the DIB
@@ -1741,13 +1789,6 @@ public sealed class DshPet : Form {
         string ironPath = Path.Combine(baseDir, Get("DSHPET_IRON_FILE", "iron_bowl.png"));
         if (File.Exists(ironPath)) {
             try { _ironFlat = new Bitmap(ironPath); } catch (Exception ex) { Log("iron art failed: " + ex.Message); }
-        }
-        // Optional close-up portrait (face.png): popped for a double click on her head
-        // and when the quota goes up. Purely decorative - missing file = no pop.
-        string facePath = Path.Combine(baseDir, Get("DSHPET_FACE_FILE", "face.png"));
-        if (File.Exists(facePath)) {
-            try { _faceFlat = new Bitmap(facePath); Log("face pop art ready: " + facePath); }
-            catch (Exception ex) { Log("face art failed: " + ex.Message); }
         }
         _heartArt = BuildHeartArt();
 
@@ -4746,11 +4787,6 @@ public sealed class DshPet : Form {
                 KnockPotOff();
                 return;
             }
-            // With no pot in play (Kimi pet) the same gesture pops her close-up.
-            if (headDouble) {
-                ShowFace("double click on her head");
-                return;
-            }
             _drag = true;
             _snapping = false;
             _dragStart = Cursor.Position;
@@ -5621,52 +5657,134 @@ public sealed class DshPet : Form {
                     }
                 }
             }
+
+            // Month quota progress bar with its time tick, in plan (%) mode only.
+            if (_panelSuffix.Length > 0 && !_showStale && !double.IsNaN(DrawnBalance))
+                DrawPlanBar(g, W, H);
         }
         return panel;
     }
 
-    // ------------------------------------------------------------ face pop ---
-    // A still close-up (the user's face artwork) rather than an animated expression:
-    // it pops in above her head for ~1.3 s, scales up slightly on the way in and
-    // fades out at the end. Triggered by a double click on her head and by a rise in
-    // the quota (Extra Usage top-up, or the plan rolling into a new period).
-    void ShowFace(string why) {
-        if (_faceFlat == null) return;
-        _faceAtMs = Environment.TickCount;
-        _dirty = true;
-        Log("face pop: " + why);
+    // ---- month quota bar on the tablet ---------------------------------------
+    // A thin capsule bar under the number: fill = the same remaining percentage
+    // the number shows, tick = where the month window stands in time. Both are
+    // drawn in PANEL space, so DrawImage's 3-point parallelogram mapping gives
+    // them the tablet's tilt/skew for free - drawing them in screen space would
+    // leave a level bar floating across a slanted screen.
+    static readonly Color PlanBarFill  = Color.FromArgb(255, 226, 231, 240);  // silver-white fill
+    static readonly Color PlanBarTrack = Color.FromArgb(70, 255, 255, 255);   // faint track on the dark screen
+    static readonly Color PlanBarTick  = Color.FromArgb(255, 74, 78, 90);     // dark-grey pointer core
+    static readonly Color PlanBarTickRim = Color.FromArgb(245, 244, 246, 250); // light halo around the pointer
+
+    // The tablet ARTWORK is tilted more than the quad the panel text is mapped
+    // onto: the sprite's screen/frame edges run at slope -0.11185 (-6.39 deg;
+    // measured 2026-12-23, top edge over x 420..690, bottom agrees), while the
+    // quad top edge is (643-663)/(707-382) = -0.06154 (-3.52 deg). Short glyph
+    // runs never showed the 2.87 deg gap, but a full-width bar laid along the
+    // quad axis sat visibly un-parallel to the bezel. So the bar group carries
+    // this extra rotation in panel space; the quad mapping (uniform scale per
+    // axis, axes square) carries it to the screen unchanged. Sign flips under
+    // the mirror because the whole sprite does.
+    const float PlanBarTiltFixDeg = 2.87f;
+
+    static GraphicsPath PillPath(float x, float y, float w, float h)
+    {
+        GraphicsPath p = new GraphicsPath();
+        if (w < h) w = h;                           // keep both caps circular
+        p.AddArc(x, y, h, h, 90f, 180f);            // left cap
+        p.AddArc(x + w - h, y, h, h, 270f, 180f);   // right cap
+        p.CloseFigure();
+        return p;
     }
 
-    bool FacePopping {
-        get {
-            if (_faceFlat == null || _faceAtMs == 0) return false;
-            return unchecked(Environment.TickCount - _faceAtMs) < FaceDurMs;
-        }
+    // Rounded rectangle path (same geometry as RingBadge.BadgeRoundRect, kept
+    // local because this class builds the tablet panel).
+    static GraphicsPath PanelRoundRect(RectangleF r, float rad)
+    {
+        GraphicsPath p = new GraphicsPath();
+        float dd = Math.Min(rad * 2f, Math.Min(r.Width, r.Height));
+        if (dd <= 0.5f) { p.AddRectangle(r); return p; }
+        p.AddArc(r.X, r.Y, dd, dd, 180f, 90f);
+        p.AddArc(r.Right - dd, r.Y, dd, dd, 270f, 90f);
+        p.AddArc(r.Right - dd, r.Bottom - dd, dd, dd, 0f, 90f);
+        p.AddArc(r.X, r.Bottom - dd, dd, dd, 90f, 90f);
+        p.CloseFigure();
+        return p;
     }
 
-    void DrawFacePop() {
-        if (!FacePopping) return;
-        int dt = unchecked(Environment.TickCount - _faceAtMs);
-        double t = (double)dt / FaceDurMs;                       // 0 .. 1
-        double alpha = t < 0.10 ? t / 0.10
-                     : (t > 0.70 ? Math.Max(0.0, (1 - t) / 0.30) : 1.0);
-        double pop = t < 0.16 ? 0.74 + 0.26 * (t / 0.16) : 1.0;
-        int side = (int)Math.Round(_w * 0.34 * pop);
-        // top-left of the widget: the only band the artwork leaves empty at head height
-        int x = (int)Math.Round(_w * 0.05) + _offX + (int)Math.Round(_shakeX);
-        int y = (int)Math.Round(_h * 0.035) + _offY + (int)Math.Round(_shakeY);
-        using (Graphics g = Graphics.FromImage(_canvas)) {
-            g.SmoothingMode = SmoothingMode.HighQuality;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            using (ImageAttributes ia = new ImageAttributes()) {
-                ColorMatrix cm = new ColorMatrix();
-                cm.Matrix33 = (float)alpha;
-                ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
-                g.DrawImage(_faceFlat, new Rectangle(x, y, side, side),
-                            0, 0, _faceFlat.Width, _faceFlat.Height, GraphicsUnit.Pixel, ia);
+    // Remaining-time fraction of the month window, 0..1; < 0 = unknown.
+    // subscriptionBalance.expireTime is the window END; Kimi bills the plan on
+    // a monthly cycle, so the START is one calendar month before it (checked
+    // against the Kimi UI: expire 2026-12-29T00:00Z -> window 11-29..12-29, and
+    // on 12-23 its "month" tick sat at 82 %, i.e. 18 % remaining).
+    static double MonthRemainFracAt(double endUnix, double nowUnix)
+    {
+        if (double.IsNaN(endUnix)) return -1.0;
+        try {
+            DateTimeOffset endO = DateTimeOffset.FromUnixTimeSeconds((long)endUnix);
+            DateTimeOffset startO = endO.AddMonths(-1);
+            double span = endO.ToUnixTimeSeconds() - startO.ToUnixTimeSeconds();
+            if (span <= 0.0) return -1.0;
+            double f = (endUnix - nowUnix) / span;
+            if (f < 0.0) f = 0.0;
+            if (f > 1.0) f = 1.0;
+            return f;
+        } catch { return -1.0; }
+    }
+
+    void DrawPlanBar(Graphics g, float W, float H)
+    {
+        float bx0 = W * 0.105f, bx1 = W * 0.895f;
+        float bw = bx1 - bx0;
+        float bh = H * 0.044f;
+        float by = H * 0.895f;
+        float cy = by + bh / 2f;
+
+        // Extra rotation about the bar centre so the finished bar lies parallel
+        // to the artwork's bezel, not to the quad (see PlanBarTiltFixDeg).
+        GraphicsState gs = g.Save();
+        try {
+            float pc = (bx0 + bx1) / 2f;
+            g.TranslateTransform(pc, cy);
+            g.RotateTransform(_mirror ? PlanBarTiltFixDeg : -PlanBarTiltFixDeg);
+            g.TranslateTransform(-pc, -cy);
+
+            using (GraphicsPath track = PillPath(bx0, by, bw, bh))
+            using (Brush tb = new SolidBrush(PlanBarTrack))
+                g.FillPath(tb, track);
+
+            double frac = DrawnBalance / 100.0;
+            if (frac < 0.0) frac = 0.0;
+            if (frac > 1.0) frac = 1.0;
+            float fw = (float)(bw * frac);
+            if (fw > 0.5f)
+            {
+                using (GraphicsPath fill = PillPath(bx0, by, fw, bh))
+                using (Brush fb = new SolidBrush(PlanBarFill))
+                    g.FillPath(fb, fill);
             }
-        }
+
+            double tf = MonthRemainFracAt(_planResetAt, NowUnix());
+            if (tf >= 0.0)
+            {
+                // Month time pointer. The first version was a 6.6 x 32 px grey
+                // line in panel space - about 1.4 x 6.6 screen px at the 340
+                // widget, and grey-on-silver was too quiet to spot. Now it is
+                // a fat pill twice as tall, dark-grey core with a light halo so
+                // it stands out on the silver fill AND on the dark track.
+                float tx = bx0 + bw * (float)tf;
+                float tw = H * 0.045f;                    // ~14.2 px -> 3 screen px
+                float th = bh * 3.30f;                    // ~45.7 px -> 9.5 screen px
+                float hx = tw + 3.6f;                     // halo pill, 1.8 px each side
+                float hy = th + 3.6f;
+                using (GraphicsPath op = PanelRoundRect(new RectangleF(tx - hx / 2f, cy - hy / 2f, hx, hy), hx / 2f))
+                using (Brush ob = new SolidBrush(PlanBarTickRim))
+                    g.FillPath(ob, op);
+                using (GraphicsPath ip = PanelRoundRect(new RectangleF(tx - tw / 2f, cy - th / 2f, tw, th), tw / 2f))
+                using (Brush ib = new SolidBrush(PlanBarTick))
+                    g.FillPath(ib, ip);
+            }
+        } finally { g.Restore(gs); }
     }
 
     // Pick the three quad vertices GDI+ needs for the panel parallelogram: TOP-LEFT,
@@ -5911,7 +6029,6 @@ public sealed class DshPet : Form {
                 DrawRingBadge(g);
             }
         } finally { panel.Dispose(); }
-        DrawFacePop();
     }
 
     // offline indicator: a small dot, so the screen keeps showing only the
@@ -6008,7 +6125,6 @@ public sealed class DshPet : Form {
 
             double dt = _timer.Interval / 1000.0;
             bool anim = false;
-            if (FacePopping) anim = true;        // keep painting while the pop fades
 
             if (_snapping) {
                 _snapT += dt / 0.16;
@@ -6751,6 +6867,11 @@ public sealed class DshPet : Form {
         double at7 = ParseIsoToUnix(JsonStringAfter(body, "\"resetTime\"", body.IndexOf("\"ratelimitCode7d\"")));
         if (!double.IsNaN(at5)) _ring5hResetAt = at5;
         if (!double.IsNaN(at7)) _ring7dResetAt = at7;
+        // Month window end: subscriptionBalance.expireTime (the Kimi UI's "month"
+        // countdown counts down to the same instant). Feeds the tablet bar's time
+        // tick; the window start is one calendar month before it.
+        double atM = ParseIsoToUnix(JsonStringAfter(body, "\"expireTime\"", 0));
+        if (!double.IsNaN(atM)) _planResetAt = atM;
         double planRemain = double.IsNaN(used) ? double.NaN : Math.Max(0, (1 - used) * 100);
         double extraCny = double.IsNaN(leftCents) ? double.NaN : leftCents / 100.0;
 
@@ -6877,7 +6998,6 @@ public sealed class DshPet : Form {
                 // jumped instead of walking down one cue at a time.
                 double applied = _realBal;
                 if (double.IsNaN(applied) || val > applied + 1e-9) wantSnap = true;
-                if (!double.IsNaN(applied) && val > applied + 1e-9) _faceWant = true;
                 lock (_hits) { _bankedBal = val; _bankedSnap = wantSnap; _bankedValid = true; }
             } catch (Exception ex) {
                 Fail(ex.Message);
@@ -6933,7 +7053,6 @@ public sealed class DshPet : Form {
         // simulated sequence and wipe the pending amount, which made the test
         // (and this bug hunt) lie.
         if (_noNetwork) { lock (_hits) { _bankedValid = false; } return; }
-        if (_faceWant) { _faceWant = false; ShowFace("quota went up"); }
         double bal; bool snap;
         lock (_hits) {
             if (!_bankedValid) return;
@@ -10835,10 +10954,11 @@ public sealed class DshPet : Form {
         // ring, so it is asserted against the measured tablet size, not a guess.
         double tabletPx = _ringFontPx;
         RingBadgeGeom gA = RingBadge.Measure(new RingBadgeData(63, 81, double.NaN, double.NaN, false, tabletPx));
-        // Every label slot must sit inside the bitmap, or the readout is clipped.
+        // Every label slot that is still drawn must sit inside the bitmap, or
+        // the readout is clipped. (The weekly slots are gone with their ring.)
         bool slotsIn = RingBadge.L5hY > RingBadge.BoundsT && RingBadge.L5hY < RingBadge.BoundsB &&
-                       RingBadge.L7dY > RingBadge.BoundsT && RingBadge.L7dY < RingBadge.BoundsB &&
-                       RingBadge.T7dX > RingBadge.BoundsL && RingBadge.T7dX < RingBadge.BoundsR;
+                       RingBadge.T5hY > RingBadge.BoundsT && RingBadge.T5hY < RingBadge.BoundsB &&
+                       RingBadge.T5hX > RingBadge.BoundsL && RingBadge.T5hX < RingBadge.BoundsR;
         bool passSize = gA.FontPct + 0.01f >= (float)tabletPx && slotsIn;
         Console.WriteLine("  text size: tablet " + tabletPx.ToString("0.0", CultureInfo.InvariantCulture) +
                           "px  badge " + gA.FontPct.ToString("0.0", CultureInfo.InvariantCulture) +
@@ -10847,15 +10967,14 @@ public sealed class DshPet : Form {
                           "  slots inside -> " + (passSize ? "OK" : "FAIL"));
         ok = ok && passSize;
 
-        // The enlarged tags must not touch the inner ring, and the weekly tag must
-        // not run into the weekly number. Measured, not assumed: the glyph boxes
-        // come from the same fonts Paint() uses.
+        // The enlarged tag must not touch the ring, and the plate must hug the
+        // 5h ring exactly (no leftover black rim from the removed weekly ring).
+        // Measured, not assumed: the glyph boxes come from the same font Paint()
+        // uses.
         bool passGap = true;
         using (Bitmap probe = new Bitmap(8, 8, PixelFormat.Format32bppArgb))
         using (Graphics gm2 = Graphics.FromImage(probe)) {
-            using (Font ft = new Font("Arial", gA.FontTag, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font fz = new Font("Microsoft YaHei UI", gA.FontTag, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font fp = new Font("Arial", gA.FontPct, FontStyle.Bold, GraphicsUnit.Pixel)) {
+            using (Font ft = new Font("Arial", gA.FontTag, FontStyle.Bold, GraphicsUnit.Pixel)) {
                 SizeF s5 = gm2.MeasureString(gA.Tag, ft);
                 // farthest corner of the 5h tag from the badge centre
                 float dx = Math.Max(Math.Abs((RingBadge.T5hX - s5.Width / 2) - RingBadge.Cx),
@@ -10863,32 +10982,72 @@ public sealed class DshPet : Form {
                 float dy = Math.Max(Math.Abs((RingBadge.T5hY - s5.Height / 2) - RingBadge.Cy),
                                     Math.Abs((RingBadge.T5hY + s5.Height / 2) - RingBadge.Cy));
                 float far5 = (float)Math.Sqrt(dx * dx + dy * dy);
-                float ringIn = gA.RIn - gA.WIn / 2f;          // inner edge of the inner ring
+                float ringIn = gA.RIn - gA.WIn / 2f;          // inner edge of the ring
                 bool gap5 = far5 <= ringIn - 8f;
 
-                SizeF sz = gm2.MeasureString(gA.Tag2, fz);
-                SizeF sd = gm2.MeasureString(gA.Big2, fp);
-                float zRight = RingBadge.T7dX + sz.Width / 2f;
-                float numLeft = RingBadge.L7dX - sd.Width / 2f;
-                bool gap7 = zRight <= numLeft - 6f;
+                float plateR = gA.DiaOut / 2f;
+                float ringOut = gA.RIn + gA.WIn / 2f;         // outer edge of the ring
+                bool plateFit = plateR <= ringOut + 0.5f && plateR >= ringOut - 0.5f;
+                float rimOut = RingBadge.RimR + RingBadge.RimW / 2f;   // outermost pixel of the thin rim
+                bool rimFits = rimOut > ringOut &&
+                               RingBadge.BoundsL <= RingBadge.Cx - rimOut && RingBadge.BoundsR >= RingBadge.Cx + rimOut &&
+                               RingBadge.BoundsT <= RingBadge.Cy - rimOut && RingBadge.BoundsB >= RingBadge.Cy + rimOut;
+                bool bitmapFits = gA.BitmapW >= gA.DiaOut && gA.BitmapH >= gA.DiaOut && rimFits &&
+                                  RingBadge.BoundsL <= RingBadge.Cx - plateR &&
+                                  RingBadge.BoundsT <= RingBadge.Cy - plateR &&
+                                  RingBadge.BoundsR >= RingBadge.Cx + plateR &&
+                                  RingBadge.BoundsB >= RingBadge.Cy + plateR;
 
-                passGap = gap5 && gap7;
+                passGap = gap5 && plateFit && bitmapFits;
                 Console.WriteLine("  tag gap  : 5h far " + far5.ToString("0") +
                                   " vs ring inner " + ringIn.ToString("0") + " (need 8 clear)" +
-                                  "  |  weekly tag right " + zRight.ToString("0") +
-                                  " vs number left " + numLeft.ToString("0") + " -> " +
+                                  "  |  plate " + plateR.ToString("0.0") +
+                                  " vs ring outer " + ringOut.ToString("0.0") +
+                                  "  rim " + rimOut.ToString("0.0") + " in bounds " + rimFits +
+                                  "  bitmap " + gA.BitmapW + "x" + gA.BitmapH + " -> " +
                                   (passGap ? "OK" : "FAIL"));
             }
         }
         ok = ok && passGap;
 
-        // Render smoke: every mode must produce a bitmap with the rings on it.
+        // Time ticks. Ring: remaining-time fraction of the 300-minute window,
+        // on the same scale as the remaining arc. Month: remaining fraction of
+        // the monthly window, end = expireTime, start = one month before.
+        RingBadgeGeom gt1 = RingBadge.Measure(new RingBadgeData(93, double.NaN, 210, double.NaN, false, tabletPx));
+        RingBadgeGeom gt2 = RingBadge.Measure(new RingBadgeData(double.NaN, double.NaN, 180, double.NaN, false, tabletPx));
+        RingBadgeGeom gt3 = RingBadge.Measure(new RingBadgeData(93, double.NaN, double.NaN, double.NaN, false, tabletPx));
+        bool passTick = Math.Abs(gt1.Frac5hTime - 0.70) < 0.001 &&
+                        Math.Abs(gt2.Frac5hTime - 0.60) < 0.001 && gt3.Frac5hTime < 0.0;
+        double mEnd = new DateTimeOffset(2026, 12, 29, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        double mNow = new DateTimeOffset(2026, 12, 23, 14, 17, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        double mFrac = MonthRemainFracAt(mEnd, mNow);
+        bool passMonth = Math.Abs(mFrac - 466980.0 / 2592000.0) < 0.001 &&
+                         MonthRemainFracAt(double.NaN, mNow) < 0.0;
+        Console.WriteLine("  time tick: ring 210/300 -> " + gt1.Frac5hTime.ToString("0.00", CultureInfo.InvariantCulture) +
+                          "  cd 180/300 -> " + gt2.Frac5hTime.ToString("0.00", CultureInfo.InvariantCulture) +
+                          "  unknown -> " + gt3.Frac5hTime.ToString("0.00", CultureInfo.InvariantCulture) +
+                          "  |  month expire 12-29 @ 12-23 14:17Z -> " + mFrac.ToString("0.000", CultureInfo.InvariantCulture) +
+                          " -> " + ((passTick && passMonth) ? "OK" : "FAIL"));
+        ok = ok && passTick && passMonth;
+
+        // The tablet bar must fall in the lower part of the panel, not off it.
+        int bpw, bph;
+        PanelSize(out bpw, out bph);
+        float barTop = bph * 0.895f, barH = bph * 0.044f;
+        float tickTop = barTop + barH / 2f - barH * 1.15f;
+        bool barIn = barTop > bph * 0.80f && barTop + barH < bph && tickTop > bph * 0.80f;
+        Console.WriteLine("  month bar: panel " + bpw + "x" + bph + "  y " + barTop.ToString("0") + ".." +
+                          (barTop + barH).ToString("0") + "  tick from y " + tickTop.ToString("0") +
+                          " -> " + (barIn ? "OK" : "FAIL"));
+        ok = ok && barIn;
+
+        // Render smoke: every mode must produce a bitmap holding the ring.
         try {
             using (Bitmap pct = RingBadge.Render(new RingBadgeData(63, 81, double.NaN, double.NaN, false, tabletPx)))
             using (Bitmap cd  = RingBadge.Render(new RingBadgeData(double.NaN, double.NaN, 221, 3180, false, tabletPx)))
             using (Bitmap off = RingBadge.Render(new RingBadgeData(double.NaN, double.NaN, double.NaN, double.NaN, false, tabletPx))) {
                 bool passR = pct != null && cd != null && off != null &&
-                             pct.Width >= 346 && pct.Height >= 346 && off.Height >= 346;
+                             pct.Width >= 282 && pct.Height >= 282 && off.Height >= 282;
                 Console.WriteLine("  render   : pct " + pct.Width + "x" + pct.Height +
                                   " cd " + cd.Width + "x" + cd.Height +
                                   " off " + off.Width + "x" + off.Height + " -> " +

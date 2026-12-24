@@ -54,3 +54,7 @@ art/preview/ring_layout_*.png
 tools/kimi_ring_mockups.py
 tools/quota_ring_mockups.py
 tools/ring_badge_draft.ps1
+
+# ---- local promo workspace and session handoff (not shipped) ----
+/promo/
+/HANDOFF.md

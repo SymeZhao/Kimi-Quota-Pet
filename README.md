@@ -7,6 +7,8 @@
 
 ![桌宠实渲](art/preview/final_widget.png)
 
+**B 站演示视频**：[Kimi额度桌宠：免Key读套餐、月之暗面外观、5h时间刻度](https://www.bilibili.com/video/BV1bNSbzKEuT/)（v1.18 功能与彩蛋实机演示）
+
 ---
 
 ## 特性

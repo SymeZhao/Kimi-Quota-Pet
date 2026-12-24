@@ -1,19 +1,20 @@
 # ============================================================================
-#  DSH balance pet  (v2)
+#  Kimi Quota Pet  (Kimi quota desktop companion)
 #
-#  A draggable desktop overlay: the character holds a tablet whose screen stays
-#  transparent and shows the live DSH balance. Every time the balance drops by
-#  the configured step (0.1 CNY by default) the character flashes red and shakes
-#  (Minecraft hurt style) and a red "-0.1" floats up above their head.
+#  A draggable desktop overlay: the character holds a tablet showing her live
+#  Kimi membership quota (used % / remaining % plus a month usage-vs-time bar)
+#  with a 5-hour quota ring beside her. Every 0.01% of plan quota (or 0.01 CNY in
+#  Extra Usage mode) of spending plays one cue: red flash, shake, hit sound and a
+#  "-0.01%" floater, spaced CueGapSec (0.2s) apart. Left-drag moves her and she
+#  docks to the configured corner (left / right / free) on release.
 #
-#  v2:
-#    - new artwork; the tablet screen is left fully transparent (no fill)
-#    - only the balance label + the number are drawn on the screen
-#    - right-click -> per-charge amount (default 0.1); the floating number and
-#      the screen readout both follow it
-#    - drag with the left button only; on release it snaps to the bottom-left
-#    - default size 2cm x 2cm, right-click -> size to change it
-#    - "refresh now" reports the outcome instead of silently doing nothing
+#  Origin & license:
+#    The UI shell (layered window, per-pixel alpha, hit bitmap, tray menu, charge
+#    choreography and accounting model) is ported from VKmich16/VK-1 Windows v3
+#    (https://github.com/VKmich16/VK-1, MIT), itself the DSH (DeepSeek) balance pet.
+#    Its rice-bowl / iron-pot / radar props are intentionally absent in this port.
+#    The data layer (Kimi desktop login state + membership quota API), display
+#    rules and Kimi expressions belong to this repository; see LICENSE.
 #
 #  Windows PowerShell 5.1 + WinForms. No external packages, no admin rights.
 #  ASCII-only: PS 5.1 reads .ps1 without a BOM as ANSI, so all UI text lives in

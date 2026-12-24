@@ -25,9 +25,9 @@ Windows 版 v3（MIT），数据层与显示口径为本仓库自行实现。改
 
 - 四张表情必须**同姿态、像素级对齐**（跨图误差 ≤ 2px），否则切换时人物会跳。
   素材流程：`tools/kimi_grid_check2.py`（切图 + 抠图 + 按平板对齐）→ `tools/kimi_make_sprites.py`（缩放并写出 sprite）。
-- 平板四角写在 `kimi_pet.ps1` 的 `Relayout()` 里（`qx` / `qy`，顺序 TL, TR, BR, BL，单位是**源图像素**）。
-  换素材后必须重算并更新，否则额度数字会落在她手外面。
-- 面板位置/大小只改 `tools/kimi_make_assets.py` 顶部的 `PX/PY/PW/PH`，重跑后把 `panel_quad.txt` 里的新值抄进代码。
+- 平板文字与月条共用 `kimi_pet.ps1` 的 `PanelQuadX/Y`（顺序 TL, TR, BR, BL，单位是**源图像素**），当前由 `sprite.png` 黑色内屏实测四角向中心收 3% 得到（倾角约 -6.4°）。
+  换立绘素材后必须重测更新，并让 `--panelcheck`、`--corners`、`--shot` 验证；不要再给月条单独加旋转补偿。
+  只有改动美术平板生成工具本身时，才走 `tools/kimi_make_assets.py` 顶部的 `PX/PY/PW/PH` 流程。
 
 ## 已知坑（都踩过，别再踩）
 
@@ -38,6 +38,12 @@ Windows 版 v3（MIT），数据层与显示口径为本仓库自行实现。改
 | 把窗口缩成挂件大小 | 试过：能省掉每帧 20MB 推送，但 `飘字带 / 擦除掩码 / 命中图` 全是屏幕坐标系写的，会抛"参数无效"。要做必须先审计所有相关矩形 |
 | 写死的停靠角 | `SyncWindowModeInternal()` 里曾把停靠位置写死成左下，`corner=right` 时一换表情就被拽回左边。任何重排路径都要走同一套停靠计算 |
 | 轮询与扣费节奏 | 轮询 10s（`DSHPET_POLL_MS`），扣费 cue 间隔 0.2s（`CueGapSec`）。两者别混为一谈 |
+| 扣费步长不得按模式改成 1 | 单步量子固定 `StepYuan = 0.01`（套餐 `0.01%`、额外额度 `0.01` 元），真实 `take`、`DemoCharge`、菜单次数 `DemoCueCount` 必须共用。曾按套餐模式设 `_step=1.0`，结果菜单标 `-0.05 (5 次)` 实际被 `amount < _step` 钳成 1 次 `-1%`；演示也不得静默截断到 `MaxCuesPerPoll`，否则标签次数/金额失真。自检看 `RunCueStepTest`（`--cuestep` 或 `--topup`） |
+| 无饭碗端口别挂 `_creditPending` | 本仓库刻意不带饭碗（无吃白饭梗）。`_creditPending` 只有喂碗才扣减；非 `PollNow` 路径的余额上涨若走老饭碗冻结分支挂进 `_creditPending`，会永久冻住 `_bookedBal` 并被「有未领碗时下降」分支吞掉后续真实扣费动画。无 `KimiHasRiceArt()` 时余额上涨必须直接重锚 `_bookedBal/_bookedAt` |
+| 依赖饭碗的自检必须自行跳过且别看退出码 | 所有需要碗素材的自检开头都要 `if (!KimiHasRiceArt()) { ...NoteBowlSkip(); return; }`（否则报 `bowls=0` 假 FAIL）。另外独立自检打印 `verdict: FAIL` 时进程退出码仍是 0，验收必须 grep 输出里的 `FAIL`/`verdict`；`--chargewait` 也不在 `--topup` 里 |
+| GDI+ 默认字宽含内边距、窄文本框会裁末位 | 双栏拟合宽度用 `MeasureString(..., StringFormat.GenericTypographic)`；绘制设 `NoWrap | NoClip` 并给足文本框宽，否则 `100.00` 会被框裁成 `100.0`。看 `--panelcheck` 的黑底顶行验收 |
+| 平板排版与 5h 环互相牵动 | 5h 环字号已与平板解耦（白底内盘上固定基础中心 84 源像素、深海军蓝纯色字、无 `5h` 小标签、长倒计时自动微缩；`MinPctFont/_ringFontPx` 已删），改平板别再把环字号绑回去。5h 环与平板月条统一「已用弧/填充 + 已流逝时间刻度」，健康都是颜色未追上刻度。中心要留白底挡后方文字，别改回无遮挡镂空 |
+| 放大的是标签还是数字要分清 | 作者说“已用/剩余放大不明显”指的是标签字，不是百分比数字（曾误改成上下两横排放大数字，已回滚）。现套餐为**左右横排**：标签 `0.195H`（62）在上、整组 `-0.035H` 上移，数字 `0.25H`（79.5）在下、无斜杠；`--panelcheck` 同时校验标签与数字两组宽度 |
 | **自检用例依赖真实时钟** | `--topup` 的「animation tail」按**像素**比对基准图，而基准图是在表情被 tick 更新前抓的：夜间换脸一开，最终帧的退避脸变成"担忧"，整个立绘都算成"残留"（23:00 后必 FAIL，2026-10-11 踩到）。离线诊断必须钉死退避脸：`_nightOn = false; SetExpression(EXPR_HAPPY);` |
 | **令牌读取在 leveldb 压缩后失明** | Kimi 桌面版会把 localStorage 记录合并进 `.ldb`（SSTable）文件，那里**没有 WAL 的 `[tag][keyLen][key][valLen][value]` 布局**，`FindLsValues()` 一无所获 → 桌宠显示「打开 Kimi 桌面版 / --」，重启、刷新都没用，但日志里 `AppData\Roaming\kimi-desktop\Local Storage\leveldb` 明明有 `access_token` 字样（2026-12-01 踩到，靠 `HarvestTokens()` 兜底修复）。排查顺序：先用 `[IO.File]::Open(...,'Read','ReadWrite')` 逐文件扫描 `access_token` / `refresh_token` / `eyJ`，别用 `ReadAllBytes`（日志文件常被占用，会中断整轮扫描）；注意 PowerShell 5.1 没有 `[Text.Encoding]::Latin1`，用 `GetEncoding(28591)` |
 

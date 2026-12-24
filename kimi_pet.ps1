@@ -102,19 +102,11 @@ public struct RingBadgeData
     public double MinTo5hReset;  // minutes until the 5h window resets
     public double P7dResetMin;   // minutes until the weekly window resets
     public bool Stale;           // last reading broke: draw dim, keep what we know
-    // Font floor for every number in the badge, in sprite px. The pet sets it
-    // to the size the tablet's own percentage is drawn at, so the new readouts
-    // are never smaller than the monthly one; 0 = derive it from the ring.
-    public double MinPctFont;
 
     public RingBadgeData(double p5h, double p7d, double min5h, double min7d, bool stale)
-        : this(p5h, p7d, min5h, min7d, stale, 0.0) { }
-
-    public RingBadgeData(double p5h, double p7d, double min5h, double min7d,
-                         bool stale, double minPctFont)
     {
         P5h = p5h; P7d = p7d; MinTo5hReset = min5h; P7dResetMin = min7d;
-        Stale = stale; MinPctFont = minPctFont;
+        Stale = stale;
     }
 
     public bool Has5h { get { return !double.IsNaN(P5h); } }
@@ -127,13 +119,12 @@ public class RingBadgeGeom
     public int BitmapH;
     public float RingCx;       // ring centre inside that bitmap
     public float RingCy;
-    public float DiaOut;       // outer ring OUTER diameter
+    public float DiaOut;       // background plate OUTER diameter
     public float WOut;         // outer stroke width
     public float WIn;          // inner stroke width
     public float RIn;          // inner stroke centreline radius
     public float HoleDia;      // clear diameter inside the inner ring
-    public float FontPct;      // both readouts
-    public float FontTag;      // the "5h" / CJK tag beside each
+    public float FontPct;      // big centre readout (used % or countdown)
     public string Big;         // 5h readout
     public string Tag;         // "5h"
     public string Big2;        // weekly readout
@@ -142,64 +133,49 @@ public class RingBadgeGeom
     public float RowGap;
     public bool Dim5h;
     public bool Dim7d;
-    public double Frac5h;      // 0..1 remaining ratio actually drawn
+    public double Frac5h;      // 0..1 USED 5h quota ratio actually drawn
     public double Frac7d;
-    public double Frac5hTime;  // 0..1 remaining-TIME ratio of the 5h window; < 0 = unknown
+    public double Frac5hTime;  // 0..1 ELAPSED-TIME ratio of the 5h window; < 0 = unknown
 }
 
 public static class RingBadge
 {
     public const int SS = 4;                       // supersample factor
 
-    // Sized so both readouts match the tablet's percentage: 81.5 sprite px in
-    // plan mode (the tablet draws no currency sign, so its digits get more room
-    // than --panelcheck's yen-inclusive sample suggested).
-    //
-    // The weekly number now lives INSIDE the hole, under the 5h one, instead of
-    // on a legend strip beneath the ring. That strip was the actual overlap:
-    // measured against sprite.png, the ring's disc sits on 8 % of the character
-    // Only the 5h ring is drawn now: the weekly outer ring was removed on
-    // request, and then its readouts too. DiaOut is the outer diameter of the
-    // remaining ring and is also the plate size - the plate used to match the
-    // weekly ring (346), which after that ring was gone showed as a black rim
-    // around the 5h ring.
-    public const float DiaOut = 282f;              // 2 * (RIn + WIn/2)
-    public const float WOut = 20f;                 // weekly ring width, no longer drawn
-    public const float WIn = 18f;
-    public const float RIn = 132f;                 // -> hole dia 246 px
-    // Thin rim ("binding edge") around the 5h ring: a light hairline circle just
-    // outside the ring / plate edge (141), so the badge gets a finished outline.
-    public const float RimR = 142.6f;              // stroke centreline radius
-    public const float RimW = 2.6f;                // stroke width, sprite px
+    // Open-centre donut background: the dark backing is an annular band, not a
+    // solid disc. BandW 28 around blue track WIn 12 leaves 8 px dark margin on
+    // each side. DiaOut remains the outer envelope for bounds/docking.
+    public const float DiaOut = 282f;
+    public const float WOut = 20f;
+    public const float WIn = 12f;
+    public const float RIn = 125f;
+    public const float BandW = 28f;                // dark band spans r=111..139
+    public const float RimR = 138.5f;              // outer hairline of the band
+    public const float RimW = 1.5f;
+    public const float InnerRimR = 111.5f;         // inner hairline of the band
+    public const float InnerRimW = 1.2f;
 
-    // ---- placement, transcribed from the author's exported template ----------
-    // art/preview/quota_rings/kimi_quota_template_asis.svg was the authority.
-    // Measured from it: the badge is centred at sprite (13,138) and the 5h
-    // readout sits up inside the ring; the weekly readout and both tags were
-    // pulled out below the ring by the author - the weekly ones are no longer
-    // drawn (removed 2026-12-23), so only the 5h slots remain.
     public const float Cx = 13f;
     public const float Cy = 138f;
 
-    // Bitmap bounds in sprite space: plate + the thin rim outside the ring, plus
-    // a 1 px margin for the antialiased edge. They used to also cover the weekly
-    // labels hanging below the ring; with those gone the bitmap - and the dock
-    // padding derived from it - shrink back to the badge itself.
     public const float BoundsL = -133f;
     public const float BoundsT = -8f;
     public const float BoundsR = 159f;
     public const float BoundsB = 284f;
 
-    // Label slots, sprite coords of the glyph-run CENTRE (from the export bboxes).
-    public const float L5hX = 14.8f,   L5hY = 120.9f;    // "87%"
-    public const float T5hX = 21.75f,  T5hY = 205.7f;    // "5h"
+    // Opaque white inner medallion inside the dark band; single centred readout.
+    public const float CenterDiscR = 108f;         // 3 px dark gap inside band inner edge (r=111)
+    public const float L5hX = Cx, L5hY = Cy;
 
-    public static readonly Color PlateFill = Color.FromArgb(190, 28, 28, 32);
-    public static readonly Color TrackCol  = Color.FromArgb(115, 255, 255, 255);  // ~45 %
+    public static readonly Color BandFill = Color.FromArgb(255, 24, 31, 52);      // opaque deep navy band #181F34
+    public static readonly Color CenterDiscFill = Color.FromArgb(255, 247, 250, 253); // soft white #F7FAFD
+    public static readonly Color CenterTextCol = Color.FromArgb(255, 24, 32, 52);  // deep navy on white
+    public static readonly Color CenterDimCol = Color.FromArgb(255, 105, 118, 145);
+    public static readonly Color TrackCol  = Color.FromArgb(80, 168, 192, 226);   // muted slate-blue track
     public static readonly Color Col5h     = Color.FromArgb(255, 126, 200, 255);  // #7EC8FF
-    public static readonly Color TickOutline = Color.FromArgb(250, 16, 16, 20);   // dark rim of the time tick
-    public static readonly Color TickCore    = Color.FromArgb(255, 250, 251, 255); // bright needle inside it
-    public static readonly Color RimCol      = Color.FromArgb(236, 224, 230, 241); // silver rim around the ring
+    public static readonly Color TickOutline = Color.FromArgb(210, 13, 18, 30);   // slim dark keyline
+    public static readonly Color TickCore    = Color.FromArgb(250, 247, 250, 255); // flat-ended ivory tick
+    public static readonly Color RimCol      = Color.FromArgb(150, 198, 214, 236); // quiet silver-blue hairline
     public static readonly Color Col7d     = Color.FromArgb(255, 255, 184, 107);  // #FFB86B
     public static readonly Color TextMain  = Color.FromArgb(255, 240, 246, 255);  // #F0F6FF
     public static readonly Color Text7d    = Color.FromArgb(255, 255, 228, 205);  // warm white
@@ -261,36 +237,27 @@ public static class RingBadge
         gm.WOut = WOut;
         gm.WIn = WIn;
         gm.RIn = RIn;
-        gm.HoleDia = 2f * (RIn - WIn / 2f);
+        gm.HoleDia = 2f * CenterDiscR;               // white inner disc dia 216 px
 
         gm.Dim5h = d.Stale || !d.Has5h;
         gm.Dim7d = d.Stale || !d.Has7d;
-        gm.Frac5h = d.Has5h ? Clamp01(d.P5h / 100.0) : 0.0;
+        // Unified with the tablet month bar: colour = USED quota, tick = ELAPSED time.
+        // P5h remains the remaining percentage supplied by ParseUsages().
+        gm.Frac5h = d.Has5h ? Clamp01((100.0 - d.P5h) / 100.0) : 0.0;
         gm.Frac7d = d.Has7d ? Clamp01(d.P7d / 100.0) : 0.0;
-        // Where the 5h window stands in time, on the same remaining-fraction
-        // scale as Frac5h: minutes left / 300. Drawn as a small radial tick on
-        // the ring so the arc (quota left) and the tick (time left) can be
-        // compared at a glance; negative = no reset time known, no tick.
         gm.Frac5hTime = (!double.IsNaN(d.MinTo5hReset) && d.MinTo5hReset >= 0.0)
-            ? Clamp01(d.MinTo5hReset / 300.0) : -1.0;
+            ? Clamp01(1.0 - d.MinTo5hReset / 300.0) : -1.0;
 
-        // Per-ring mode: a ring with a percentage shows it, a ring with only a
-        // reset time shows the countdown, neither -> "--". Whole-badge fallback
-        // (countdown / offline) is just this rule applied to both rings.
-        string t5 = d.Has5h ? PctText(d.P5h) : Countdown5h(d.MinTo5hReset);
+        string t5 = d.Has5h ? PctText(100.0 - d.P5h) : Countdown5h(d.MinTo5hReset);
         string t7 = d.Has7d ? PctText(d.P7d) : Countdown7d(d.P7dResetMin);
         gm.Big = t5;
-        gm.Tag = "5h";
+        gm.Tag = "";
         gm.Big2 = t7;
-        gm.Tag2 = "\u5468";              // CJK stays an escape: file is ASCII
+        gm.Tag2 = "\u5468";
 
-        // The numbers are never smaller than the tablet's own percentage: MinPctFont
-        // is that size, handed in by the pet.
-        gm.FontPct = d.MinPctFont > 0.0 ? (float)d.MinPctFont : 81.5f;
-        // The two tags were transcribed at the template's 34.2 px and read as
-        // speckle next to the numbers, so they are drawn larger. RunRingTest
-        // asserts they still clear the inner ring and each other.
-        gm.FontTag = 46.0f;
+        // Slightly larger single readout (84 px), auto-shrunk only if a long
+        // countdown such as 99:59 would crowd the white inner disc.
+        gm.FontPct = FitCenterFont(gm.Big, 84f, CenterDiscR * 2f - 24f);
 
         // The bitmap covers the plate PLUS every label, because the author's
         // template deliberately moves the weekly readout and both tags out past the
@@ -340,10 +307,12 @@ public static class RingBadge
         float rIn = gm.RIn;
         RectangleF boxIn = new RectangleF(cx - rIn, cy - rIn, rIn * 2f, rIn * 2f);
 
-        // 1. dark translucent plate under everything
-        float rp = gm.DiaOut / 2f;
-        using (Brush b = new SolidBrush(PlateFill))
-            g.FillEllipse(b, cx - rp, cy - rp, rp * 2f, rp * 2f);
+        // 1. Annular navy backing band + opaque white inner disc. The white disc
+        //    blocks any desktop text behind the centre percentage.
+        using (Pen band = new Pen(BandFill, BandW))
+            g.DrawEllipse(band, boxIn);
+        using (Brush cd = new SolidBrush(CenterDiscFill))
+            g.FillEllipse(cd, cx - CenterDiscR, cy - CenterDiscR, CenterDiscR * 2f, CenterDiscR * 2f);
 
         // 2. The weekly (outer) ring is gone: its track and orange arc are not
         //    drawn, and its two readouts (the weekly % and the CJK tag below the
@@ -351,48 +320,54 @@ public static class RingBadge
         //    dim mode it is what is left.
         using (Pen p = new Pen(TrackCol, gm.WIn)) g.DrawEllipse(p, boxIn);
 
-        // 3. remaining-quota arc of the 5h ring, 12 o'clock, clockwise
+        // 3. USED-quota arc, 12 o'clock clockwise. Arc before tick = healthy.
         if (!gm.Dim5h) DrawRemArc(g, boxIn, gm.WIn, gm.Frac5h, Col5h);
 
-        // 3b. time tick: where the 5h window stands, on the same 12-o'clock /
-        //     clockwise, remaining-fraction scale as the arc (reset left / 5 h).
-        //     Arc reaching further than the tick = quota left ahead of time left.
-        //     Drawn only when a reset time is known; sits on top of ring + plate.
+        // 3b. ELAPSED-time flat tick on the same 12-o'clock clockwise scale.
         if (gm.Frac5hTime >= 0.0) DrawTimeTick(g, cx, cy, rIn, gm.WIn, gm.Frac5hTime);
 
-        // 3c. thin light rim around the outside of the ring ("binding edge"),
-        //     a full circle just beyond the plate edge. Sits over the tick's
-        //     outer cap too, which is fine: the tick is drawn before it.
+        // 3c. Thin hairlines on both edges of the dark annular band.
         using (Pen pr = new Pen(RimCol, RimW))
             g.DrawEllipse(pr, cx - RimR, cy - RimR, RimR * 2f, RimR * 2f);
+        using (Pen pir = new Pen(RimCol, InnerRimW))
+            g.DrawEllipse(pir, cx - InnerRimR, cy - InnerRimR, InnerRimR * 2f, InnerRimR * 2f);
 
-        // 4. the two readouts left: the 5h number inside the ring and its tag
-        // under it, both at the spots measured from the author's template.
-        using (Font fp = new Font("Arial", gm.FontPct, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (Font fa = new Font("Arial", gm.FontTag, FontStyle.Bold, GraphicsUnit.Pixel))
-        {
-            Color c5 = gm.Dim5h ? Color.FromArgb(200, 150, 180, 205) : TextMain;
-            Color t5 = gm.Dim5h ? Color.FromArgb(200, 150, 180, 205) : Col5h;
-            SlotText(g, gm.Big,  fp, c5, L5hX, L5hY);
-            SlotText(g, gm.Tag,  fa, t5, T5hX, T5hY);
+        // 4. Single clean dark-navy readout on the white disc (no 5h tag, no halo).
+        using (Font fp = new Font("Arial", gm.FontPct, FontStyle.Bold, GraphicsUnit.Pixel)) {
+            Color c5 = gm.Dim5h ? CenterDimCol : CenterTextCol;
+            CenterText(g, gm.Big, fp, c5, L5hX, L5hY);
         }
     }
 
-    // Draws one readout centred on a sprite-space point taken from the template.
-    static void SlotText(Graphics g, string txt, Font f, Color col, float sx, float sy)
+    static GraphicsPath TextPath(string txt, Font f)
     {
-        float x = sx - BoundsL, y = sy - BoundsT;     // sprite -> bitmap
-        using (StringFormat sf = new StringFormat())
-        {
-            sf.Alignment = StringAlignment.Center;
-            sf.LineAlignment = StringAlignment.Center;
-            sf.FormatFlags = StringFormatFlags.NoClip;
-            using (Brush sh = new SolidBrush(ShadowCol))
-            using (Brush b = new SolidBrush(col))
-            {
-                g.DrawString(txt, f, sh, x + 1.5f, y + 1.5f, sf);
-                g.DrawString(txt, f, b, x, y, sf);
-            }
+        GraphicsPath p = new GraphicsPath();
+        p.AddString(txt, f.FontFamily, (int)f.Style, f.Size, new PointF(0, 0), StringFormat.GenericTypographic);
+        return p;
+    }
+
+    public static SizeF MeasureInk(string txt, Font f)
+    {
+        using (GraphicsPath p = TextPath(txt, f)) return p.GetBounds().Size;
+    }
+
+    static float FitCenterFont(string txt, float baseSize, float maxWidth)
+    {
+        using (Font f = new Font("Arial", baseSize, FontStyle.Bold, GraphicsUnit.Pixel)) {
+            float w = MeasureInk(txt, f).Width;
+            return w > maxWidth && w > 1f ? baseSize * (maxWidth / w) : baseSize;
+        }
+    }
+
+    static void CenterText(Graphics g, string txt, Font f, Color col, float sx, float sy)
+    {
+        float cx = sx - BoundsL, cy = sy - BoundsT;
+        using (GraphicsPath path = TextPath(txt, f))
+        using (Matrix m = new Matrix()) {
+            RectangleF b = path.GetBounds();
+            m.Translate(cx - (b.X + b.Width / 2f), cy - (b.Y + b.Height / 2f));
+            path.Transform(m);
+            using (Brush fill = new SolidBrush(col)) g.FillPath(fill, path);
         }
     }
 
@@ -445,32 +420,31 @@ public static class RingBadge
         }
     }
 
-    // Radial tick on the 5h ring marking the window's time progress. `frac` is
-    // the REMAINING-time fraction 0..1, drawn on the same origin/direction as
-    // DrawRemArc (12 o'clock, clockwise) so the two can be compared directly.
-    // Two passes: a wide dark rim over the whole ring width plus a bright white
-    // needle in its middle, so it reads on the cyan arc, the pale track and the
-    // dark plate alike (the first dark-only 5 px version was too easy to miss).
-    // Spans r = 114 .. 141: a little way into the hole, flush with the plate's
-    // outer edge, so it never pokes out of the plate or gets clipped.
+    // Flat-ended ruler mark on the track: `frac` is ELAPSED-time 0..1 from 12
+    // o'clock clockwise. It only overhangs the track slightly and stays clear of
+    // both the centre text and the outer hairline.
     static void DrawTimeTick(Graphics g, float cx, float cy, float rIn, float win, double frac)
     {
         double ang = (-90.0 + 360.0 * frac) * Math.PI / 180.0;
-        float cs = (float)Math.Cos(ang), sn = (float)Math.Sin(ang);
-        float inner = rIn - win / 2f - 11f;    // 112: 11 px into the hole (5h tag clears at 106)
-        float outer = rIn + win / 2f;          // 141: outer edge of ring and plate
-        using (Pen p = new Pen(TickOutline, 14.0f))
-        using (Pen c = new Pen(TickCore, 7.0f))
-        {
-            p.StartCap = LineCap.Round;
-            p.EndCap = LineCap.Round;
-            c.StartCap = LineCap.Round;
-            c.EndCap = LineCap.Round;
-            float a0 = inner + 7.0f, a1 = outer - 7.0f;     // cap radius 7
-            g.DrawLine(p, cx + a0 * cs, cy + a0 * sn, cx + a1 * cs, cy + a1 * sn);
-            float b0 = inner + 3.5f, b1 = outer - 3.5f;     // cap radius 3.5
-            g.DrawLine(c, cx + b0 * cs, cy + b0 * sn, cx + b1 * cs, cy + b1 * sn);
-        }
+        float ux = (float)Math.Cos(ang), uy = (float)Math.Sin(ang);
+        float vx = -uy, vy = ux;
+        float r0 = rIn - win / 2f - 4.5f, r1 = rIn + win / 2f + 4.5f;
+        const float halfCore = 2.4f, halfKey = 3.5f;
+        using (Brush kb = new SolidBrush(TickOutline))
+            g.FillPolygon(kb, QuadPoints(cx, cy, ux, uy, vx, vy, r0, r1, halfKey));
+        using (Brush cb = new SolidBrush(TickCore))
+            g.FillPolygon(cb, QuadPoints(cx, cy, ux, uy, vx, vy, r0 + 0.3f, r1 - 0.3f, halfCore));
+    }
+
+    static PointF[] QuadPoints(float cx, float cy, float ux, float uy, float vx, float vy,
+                               float r0, float r1, float hw)
+    {
+        return new PointF[] {
+            new PointF(cx + ux * r0 - vx * hw, cy + uy * r0 - vy * hw),
+            new PointF(cx + ux * r1 - vx * hw, cy + uy * r1 - vy * hw),
+            new PointF(cx + ux * r1 + vx * hw, cy + uy * r1 + vy * hw),
+            new PointF(cx + ux * r0 + vx * hw, cy + uy * r0 + vy * hw)
+        };
     }
 
     // Centred text with the same 1.5 px black shadow BuildPanel() uses.
@@ -1078,20 +1052,20 @@ public sealed class DshPet : Form {
     const string S_TESTTOP   = "\u6D4B\u8BD5\u5145\u503C\u52A8\u753B";              // test top-up animation
     const string S_TESTTOPG  = "\u6A21\u62DF\u5145\u503C 3 \u5143\uFF08\u6389\u7C73\u996D\u76C6\uFF09";
     const double TestTopUpYuan = 3.0;
-    // Size presets. The cup names are the joke the user asked for; the stored
-    // unit is PIXELS because a centimetre is not a fixed number of pixels.
-    const string S_MID     = "\u4E2D\u676F";                                        // mid cup
-    const string S_BIG     = "\u5927\u676F";                                        // big cup
-    const string S_XL      = "\u8D85\u5927\u676F";                                  // extra large cup
+    // Size presets: Piccolo / Medio / Grande (small / medium / large), Italian
+    // to match the membership naming family. Stored unit is still PIXELS.
+    const string S_PICCOLO = "Piccolo";
+    const string S_MEDIO   = "Medio";
+    const string S_GRANDE  = "Grande";
     const string S_PXT     = "\u81EA\u5B9A\u4E49\u5C3A\u5BF8";
     const string S_PXP     = "\u8FB9\u957F\uFF08\u50CF\u7D20\uFF0C\u6B63\u65B9\u5F62\uFF09";
     const string S_PXLBL   = " px";
-    static readonly string[] SizeNames = new string[] { S_MID, S_BIG, S_XL };
+    static readonly string[] SizeNames = new string[] { S_PICCOLO, S_MEDIO, S_GRANDE };
     // Menu palette. Dark follows the DSH interface: layered dark grey instead of
     // white, light text, the same blue accent.
     const string S_THEME      = "\u5916\u89C2";                        // appearance
-    const string S_THEME_LT   = "\u6D45\u8272";                        // light
-    const string S_THEME_DK   = "\u6DF1\u8272\uFF08DSH \u98CE\u683C\uFF09";  // dark (DSH style)
+    const string S_THEME_LT   = "\u6708\u4E4B\u4EAE\u9762";            // moon bright side (light theme)
+    const string S_THEME_DK   = "\u6708\u4E4B\u6697\u9762";            // moon dark side (dark theme)
     // Test submenu entry: "\u6253\u5F00\u706B\u63A7\u96F7\u8FBE" = open fire-control radar
     const string S_RADARON    = "\u6253\u5F00\u706B\u63A7\u96F7\u8FBE";
 
@@ -1136,9 +1110,10 @@ public sealed class DshPet : Form {
     // The stats call returns how much of the plan quota is used (a ratio for the
     // billing period) and how much CNY is left in the Extra Usage wallet. The
     // widget prints whichever is meaningful:
-    //   plan has room  -> remaining percentage, one cue = 1 %
-    //   plan exhausted -> Extra Usage balance, one cue = 0.01 CNY
-    double _step = 1.0;                              // charge step, current mode
+    //   plan has room  -> remaining percentage (rounded to 0.01)
+    //   plan exhausted -> Extra Usage balance (CNY)
+    // Cue quantum is StepYuan (0.01) in BOTH modes: 0.01% in plan mode, 0.01 CNY
+    // in Extra Usage mode. Never scale the cue step by mode.
     // Docked corner: "left" or "right" from state.ini, plus "free" while the user has
     // picked no-snapping in the menu. "free" is deliberately NOT persisted: the next
     // start re-docks to the corner state.ini remembers.
@@ -1165,6 +1140,12 @@ public sealed class DshPet : Form {
     // The sprite space the tablet quad is authored in (sprite.png is 1024x1024). The
     // mirror is (SourceW - x) in THAT space, not (_w - x) in widget pixels.
     const int SpriteSourceW = 1024;
+    // Inner black tablet screen fitted from sprite.png, then shrunk 3% overall
+    // toward its centre (about 1.5% margin per side). Top edge slope is about
+    // -0.1125 (-6.4 deg), matching the artwork frame instead of the old -3.52 deg quad.
+    // Order: TL, TR, BR, BL in source-image pixels.
+    static readonly double[] PanelQuadX = new double[] { 376.68, 704.25, 726.08, 395.69 };
+    static readonly double[] PanelQuadY = new double[] { 669.34, 632.48, 833.27, 870.13 };
     // ---- night mode (resting face only) ----------------------------------
     // Asked for by the author: from 23:00 until 06:00, local machine time, the resting
     // face is the worried one. It replaces ONLY the resting face - a charge cue, a
@@ -1207,8 +1188,7 @@ public sealed class DshPet : Form {
     // (170.33, 35), i.e. sprite-local (13, 138). Their arrangement is authoritative
     // now, so these numbers are transcribed rather than chosen.
     const double BadgeCx = 13.0, BadgeCy = 138.0;     // sprite px
-    const double BadgeDiameter = 282.0;              // sprite px, 5h ring = plate outer dia
-    double _ringFontPx = 64.0;                       // numbers, sprite px (matches tablet)
+    const double BadgeDiameter = 282.0;              // sprite px, badge plate outer dia
     double _ring5hPct = double.NaN;                  // remaining %, NaN = unknown
     double _ring7dPct = double.NaN;
     double _ring5hResetAt = double.NaN;               // unix sec, NaN = unknown
@@ -1413,7 +1393,7 @@ public sealed class DshPet : Form {
     // entry actually store. When this is set it wins over _cm: pixels do not
     // change meaning when the monitor or its scaling does.
     int _sizePx;
-    static readonly int[] PresetPx = new int[] { 340, 454, 624 };   // mid / big / XL
+    static readonly int[] PresetPx = new int[] { 340, 454, 624 };   // Piccolo / Medio / Grande
     int _headX, _headY;
 
     readonly List<Hit> _hits = new List<Hit>();
@@ -1422,7 +1402,7 @@ public sealed class DshPet : Form {
     volatile bool _dirty = true;
     volatile int _pollWant = 1;      // 0 = idle, 1 = auto (stepwise), 2 = snap to latest
 
-    // Every deduction is exactly one cent, spaced 0.5s apart.
+    // Every deduction cue is one StepYuan unit, spaced CueGapSec apart.
     //
     // The printed number is NOT tracked on its own - it is defined as
     // (_bookedBal - _testOffset), and _bookedBal is only ever moved inside the
@@ -1433,11 +1413,11 @@ public sealed class DshPet : Form {
     //   _bookedBal number printed when the balance was _bookedAt
     //
     // When the server reports a new balance the whole difference
-    // (_bookedAt - bal) is queued; it is then paid off one cent per cue, so a
-    // 0.05 jump plays five complete animations. The step is deliberately fixed
-    // at one cent: that is the unit the API reports in, so there is never a
-    // remainder left over, which is what used to let the number move without an
-    // animation.
+    // (_bookedAt - bal) is queued; it is then paid off one StepYuan unit per cue,
+    // so a 0.05 jump plays five complete animations. The step is deliberately
+    // fixed at 0.01: in plan mode that is 0.01% (the unit the readout is rounded
+    // to) and in Extra Usage it is 0.01 CNY, so there is never a remainder left
+    // over, which is what used to let the number move without an animation.
     const double StepYuan = 0.01;
     // One complete animation every 0.2s. Cues no longer wait for the previous
     // number to finish flying, so this value IS the rhythm; the numbers stack up
@@ -1568,6 +1548,7 @@ public sealed class DshPet : Form {
         StringBuilder sb = new StringBuilder();
         sb.Append(_connected ? "1" : "0").Append(_lastPollResult.Length > 0 ? "1" : "0")
           .Append('|').Append(DrawnText)
+          .Append('|').Append(_panelSuffix).Append(_showStale ? 's' : '-')
           .Append('|').Append(_expr.ToString(CultureInfo.InvariantCulture));
         for (int i = 0; i < _rices.Count; i++) {
             RadarBlip b = _rices[i].Blp;
@@ -1576,7 +1557,7 @@ public sealed class DshPet : Form {
         }
         // The month bar's time tick creeps every minute; without this the panel
         // would freeze between polls whenever the balance text does not change.
-        if (_panelSuffix.Length > 0 && !double.IsNaN(_planResetAt))
+        if (_panelSuffix == "%" && !_showStale && !double.IsNaN(_planResetAt))
             sb.Append('|').Append((long)(NowUnix() / 60));
         return sb.ToString();
     }
@@ -1713,6 +1694,7 @@ public sealed class DshPet : Form {
     ToolStripMenuItem _cornerItem;      // the position submenu (left / right / free)
     ToolStripMenuItem _flipItem;        // the manual facing flip (ticked = flipped)
     ToolStripMenuItem _themeItem;
+    ToolStripMenuItem _demoItem;
     ToolStripMenuItem _testTopItem = null;   // the top-up submenu is gone; kept for --menushot guards
     bool _darkTheme = false;         // menu palette: light (shipped) or dark (DSH-like)
     int _volume = 80;                // 0..100, live from the sound submenu
@@ -1836,7 +1818,7 @@ public sealed class DshPet : Form {
         _tray.Text = "Kimi - " + (_status.Length > 40 ? _status.Substring(0, 40) : _status);
         _tray.ContextMenuStrip = _menu;
         _tray.Visible = true;
-        _tray.DoubleClick += delegate { DemoCharge(0.05); };
+        _tray.DoubleClick += delegate { DemoCharge(StepYuan); };
 
         _timer = new System.Windows.Forms.Timer();
         _timer.Interval = int.Parse(Get("DSHPET_TICK_MS", "33"));
@@ -2059,25 +2041,23 @@ public sealed class DshPet : Form {
         // ---- tests ----
         _menu.Items.Add(NewHeader("\u6D4B\u8BD5"));                   // test
         ToolStripMenuItem test = NewItem(IC_BOLT, S_TEST);
-        test.Click += delegate { DemoCharge(_step); };
+        test.Click += delegate { DemoCharge(StepYuan); };
         _menu.Items.Add(test);
 
-        ToolStripMenuItem demoItem = NewItem(IC_CASCADE, S_HELP);
-        // One cue = 1 % in plan mode, 0.01 CNY in Extra Usage mode. -0.05 is the default
-        // rehearsal (five cues), matching the reference pet's own demo.
-        double[] demos = new double[] { 0.05, 0.1, 0.5, 1, 5 };
-        foreach (double d in demos) {
+        _demoItem = NewItem(IC_CASCADE, S_HELP);
+        // One cue = 0.01% in plan mode, 0.01 CNY in Extra Usage mode. The label shows
+        // the total rehearsal drop plus the exact cue count and unit suffix.
+        foreach (double d in DemoAmounts) {
             double v = d;
-            ToolStripMenuItem it = NewItem(IC_NONE, "-" + v.ToString("0.##", CultureInfo.InvariantCulture) +
-                                               "  (" + CueCount(v) + " \u6B21)");
+            ToolStripMenuItem it = NewItem(IC_NONE, DemoMenuLabel(v));
             it.Click += delegate { DemoCharge(v); };
-            demoItem.DropDownItems.Add(it);
+            _demoItem.DropDownItems.Add(it);
         }
-        demoItem.DropDownItems.Add(new ToolStripSeparator());
+        _demoItem.DropDownItems.Add(new ToolStripSeparator());
         ToolStripMenuItem demoCustom = NewItem(IC_NONE, S_CUSTOM);
         demoCustom.Click += delegate { AskDemo(); };
-        demoItem.DropDownItems.Add(demoCustom);
-        _menu.Items.Add(demoItem);
+        _demoItem.DropDownItems.Add(demoCustom);
+        _menu.Items.Add(_demoItem);
 
         _menu.Items.Add(new ToolStripSeparator());
 
@@ -2123,12 +2103,12 @@ public sealed class DshPet : Form {
         // ---- appearance ----
         // Same radio pattern as the size presets: the current one carries the tick.
         _themeItem = NewItem(IC_THEME, S_THEME);
-        ToolStripMenuItem thLight = NewItem(IC_NONE, S_THEME_LT);
-        thLight.Click += delegate { SetDarkTheme(false); };
-        _themeItem.DropDownItems.Add(thLight);
         ToolStripMenuItem thDark = NewItem(IC_NONE, S_THEME_DK);
         thDark.Click += delegate { SetDarkTheme(true); };
         _themeItem.DropDownItems.Add(thDark);
+        ToolStripMenuItem thLight = NewItem(IC_NONE, S_THEME_LT);
+        thLight.Click += delegate { SetDarkTheme(false); };
+        _themeItem.DropDownItems.Add(thLight);
         _menu.Items.Add(_themeItem);
 
         // ---- sound ----
@@ -2300,9 +2280,14 @@ public sealed class DshPet : Form {
     static string Yuan(double v) {
         return "-" + v.ToString("0.##", CultureInfo.InvariantCulture) + " \u00A5";
     }
-    static string CueCount(double amount) {
+    static int DemoCueCount(double amount) {
+        if (amount < StepYuan) amount = StepYuan;
         int n = (int)Math.Round(amount / StepYuan);
-        return n < 1 ? "1" : n.ToString(CultureInfo.InvariantCulture);
+        return n < 1 ? 1 : n;
+    }
+    string DemoMenuLabel(double amount) {
+        return "-" + amount.ToString("0.##", CultureInfo.InvariantCulture) + _panelSuffix +
+               "  (" + DemoCueCount(amount).ToString(CultureInfo.InvariantCulture) + " \u6B21)";
     }
     static string CmLabel(double v) {
         return v.ToString("0.#", CultureInfo.InvariantCulture) + " cm";
@@ -2318,6 +2303,12 @@ public sealed class DshPet : Form {
 
     // ToolStrip check marks are reset on every open, so push them here.
     void RefreshMenuChecks() {
+        if (_demoItem != null) {
+            for (int i = 0; i < DemoAmounts.Length && i < _demoItem.DropDownItems.Count; i++) {
+                ToolStripMenuItem di = _demoItem.DropDownItems[i] as ToolStripMenuItem;
+                if (di != null) di.Text = DemoMenuLabel(DemoAmounts[i]);
+            }
+        }
         for (int i = 0; i < SizeNames.Length && i < _sizeItem.DropDownItems.Count; i++) {
             ToolStripMenuItem mi = _sizeItem.DropDownItems[i] as ToolStripMenuItem;
             if (mi != null) mi.Checked = (_sizePx == PresetPx[i]);
@@ -2334,13 +2325,13 @@ public sealed class DshPet : Form {
         // The flip row shows its own state, not the resulting facing: with the overlay
         // model those differ whenever the corner already mirrors her.
         if (_flipItem != null) _flipItem.Checked = _flipExtra;
-        // Menu palette: the current one carries the tick, like the size presets.
+        // Menu palette: index 0 is dark (moon dark side), index 1 is light.
         if (_themeItem != null) {
             if (_themeItem.DropDownItems.Count >= 2) {
-                ToolStripMenuItem lt = _themeItem.DropDownItems[0] as ToolStripMenuItem;
-                ToolStripMenuItem dk = _themeItem.DropDownItems[1] as ToolStripMenuItem;
-                if (lt != null) lt.Checked = !_darkTheme;
+                ToolStripMenuItem dk = _themeItem.DropDownItems[0] as ToolStripMenuItem;
+                ToolStripMenuItem lt = _themeItem.DropDownItems[1] as ToolStripMenuItem;
                 if (dk != null) dk.Checked = _darkTheme;
+                if (lt != null) lt.Checked = !_darkTheme;
             }
         }
         // The volume steps sit after [toggle, separator, header]; read the index
@@ -2395,24 +2386,25 @@ public sealed class DshPet : Form {
 
     // ------------------------------------------------------------- settings ---
 
-    // Rehearsal: queue ceil(amount / 0.01) cues. They walk the printed number
-    // down through _testOffset, leaving the real balance and the booking alone,
-    // so a refresh afterwards simply restores the true value.
+    // Rehearsal: queue Round(amount / StepYuan) cues of exactly StepYuan each (0.01%
+    // in plan mode, 0.01 CNY in Extra Usage), so the menu label and the run always
+    // agree on both count and total drop. They walk the printed number down through
+    // _testOffset, leaving the real balance and the booking alone; "refresh now"
+    // (or any real spending) restores the true value and stops the run.
+    static readonly double[] DemoAmounts = new double[] { 0.05, 0.1, 0.5, 1, 5 };
     void DemoCharge(double amount) {
-        if (amount < _step) amount = _step;
-        int cues = (int)Math.Round(amount / _step);
-        if (cues < 1) cues = 1;
-        if (cues > MaxCuesPerPoll) cues = MaxCuesPerPoll;
+        int cues = DemoCueCount(amount);
         _demoLeft = cues;
-        _demoAmount = _step;
-        Log("demo charge: " + amount.ToString("0.##", CultureInfo.InvariantCulture) +
-            _panelSuffix + " -> " + cues + " cue(s), " +
+        _demoAmount = StepYuan;
+        Log("demo charge: -" + (cues * StepYuan).ToString("0.00", CultureInfo.InvariantCulture) +
+            _panelSuffix + " -> " + cues + " cue(s) of " +
+            StepYuan.ToString("0.00", CultureInfo.InvariantCulture) + ", " +
             CueGapSec.ToString("0.#") + "s apart");
         _dirty = true;
     }
 
     void AskDemo() {
-        using (InputDialog d = new InputDialog(S_HELPT, S_HELPP, "\u00A5", "0.1")) {
+        using (InputDialog d = new InputDialog(S_HELPT, S_HELPP, _panelSuffix == "%" ? "%" : "\u00A5", "0.05")) {
             if (d.ShowDialog(this) != DialogResult.OK) return;
             double v;
             if (double.TryParse(d.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v > 0)
@@ -2701,8 +2693,8 @@ public sealed class DshPet : Form {
         // Kimi pet: the pot and bowl branches can never fire (that art is not shipped),
         // so the two faces they used to own are repurposed for real states of THIS
         // widget. A charge cue still wins over both.
-        //   离线（读不到额度） -> EXPR_CALM  (deadpan)
-        //   额度见底           -> EXPR_ALOOF (worried)
+        //   offline (cannot read quota) -> EXPR_CALM  (deadpan)
+        //   low quota                 -> EXPR_ALOOF (worried)
         if (cueRunning) {
             // A cue that is actually playing always wins over the resting faces.
             want = EXPR_NERVOUS;
@@ -3288,12 +3280,10 @@ public sealed class DshPet : Form {
         // tools/kimi_make_assets.py, so these are that rectangle's corners.
         // Order 0..3 = TL, TR, BR, BL. To move the panel, edit PX/PY in the asset
         // script, re-run it, and paste the new numbers from panel_quad.txt here.
-        // Kimi artwork (bust framing, both hands holding the tablet). Measured from the
-        // generated 2x2 sheet (tools/kimi_grid_check2.py: the four panels agree to 1 px),
-        // then scaled with the sprite from 1720 to 1024 - the same canvas size the
-        // reference pet uses.
-        double[] qx = new double[] { 382, 707, 719, 394 };
-        double[] qy = new double[] { 663, 643, 841, 860 };
+        // Text and month bar share this one measured inner-screen quad. Do not apply
+        // a second local rotation to the bar: text, bar and bezel then stay parallel.
+        double[] qx = PanelQuadX;
+        double[] qy = PanelQuadY;
         // Widget-relative coordinates. _offX/_offY are added when drawing, so these
         // stay the same whether the window is widget-sized or screen-sized.
         //
@@ -3342,7 +3332,7 @@ public sealed class DshPet : Form {
             } catch { }
         }
         if (dpiY < 72) dpiY = 96;
-        // A stored pixel edge wins: that is what the cup presets and the custom
+        // A stored pixel edge wins: that is what the size presets and the custom
         // entry record, and it is monitor-independent. _cm is only the fallback
         // for a state.ini written by an older build.
         int px = _sizePx > 0 ? _sizePx : (int)Math.Round(_cm / 2.54 * dpiY);
@@ -3373,7 +3363,6 @@ public sealed class DshPet : Form {
         _canvas = new Bitmap(_winW, _winH, PixelFormat.Format32bppArgb);
 
         UpdateMirrorGeometry();
-        ComputeRingFontPx();             // needs the quad, so it runs after the mirror pass
 
         // The bowl is sized against the widget, and follows it when the size
         // preset changes. 0.44 of the edge, clamped so it stays draggable even at
@@ -3518,14 +3507,13 @@ public sealed class DshPet : Form {
 
 
     void StartCredit(double amount) {
-        _creditPending = Math.Round(_creditPending + amount, 4);
         if (!KimiHasRiceArt()) {
-            // No rice bowl in this port, so there is no prop to drag onto her: the credit
-            // stays pending and the readout re-aligns on the next poll. Not an error path.
+            // No rice bowl in this port, so nothing can ever collect a pending credit.
             Log("top-up " + amount.ToString("0.00", CultureInfo.InvariantCulture) +
-                " -> extra usage recorded, no bowl animation (Kimi port ships no rice bowl)");
+                " -> no bowl animation (Kimi port ships no rice bowl)");
             return;
         }
+        _creditPending = Math.Round(_creditPending + amount, 4);
         Rectangle vs = SystemInformation.VirtualScreen;
         Rice r = new Rice();
         r.R = _riceArt.Width * 0.42;
@@ -4525,7 +4513,7 @@ public sealed class DshPet : Form {
         // volume, and both used to write state.ini on the way through.
         if (_noSave) { Log("state write skipped (diagnostic run)"); return; }
         try {
-            // px is what the cup presets and the custom entry use; cm stays so an
+            // px is what the size presets and the custom entry use; cm stays so an
             // older build could still read the file. volume/sound are live settings.
             File.WriteAllText(StatePath,
                 "px=" + _sizePx.ToString(CultureInfo.InvariantCulture) + "\r\n" +
@@ -5431,11 +5419,8 @@ public sealed class DshPet : Form {
     string BalanceText() {
         if (_showStale) return "--";                    // the reading broke: say so
         if (double.IsNaN(DrawnBalance)) return "--";
-        // Both modes carry two decimals: the plan ratio arrives as a two-decimal
-        // percentage and the author wants to see it (74.83 %, not 74 %). The tablet is
-        // narrow, so DigitSizeFor() shrinks the digits when they need the room, and
-        // --panelcheck measures the number INCLUDING the "%" suffix so an overflow is
-        // caught instead of spilling off the frame.
+        // Single-value fallback text (extra CNY / stale). Plan percentage mode draws
+        // the used / remaining pair directly from DrawnBalance.
         return DrawnBalance.ToString("0.00", CultureInfo.InvariantCulture);
     }
 
@@ -5497,8 +5482,7 @@ public sealed class DshPet : Form {
                               : Math.Max(0, (_ring7dResetAt - now) / 60.0).ToString("0", CultureInfo.InvariantCulture) + " min"));
         Console.WriteLine("  place: centre=(" + BadgeCx + "," + BadgeCy + ") dia=" + BadgeDiameter +
                           "  mirror x'=" + (SpriteSourceW - BadgeCx) + " (bitmap stays upright)");
-        Console.WriteLine("  fonts: numbers " + _ringFontPx.ToString("0.0", CultureInfo.InvariantCulture) +
-                          "px sprite (= tablet's own percentage), legend same size");
+        Console.WriteLine("  fonts: centre base 84.0px deep-navy on white disc, auto-fit; 5h tag removed");
         Console.WriteLine("  key now: '" + RingKey() + "'");
         // Dump the bitmap so the renderer can be inspected on its own, without the
         // pet around it.
@@ -5515,65 +5499,192 @@ public sealed class DshPet : Form {
         int pw, ph;
         PanelSize(out pw, out ph);
         float avail = pw * (1 - 2 * PanelMargin);
-        // The suffix is part of the readout, so it must be measured with the digits:
-        // the balance is two decimals now, and "100.00 %" is far wider than "100 %".
         string suffix = _panelSuffix;
         Console.WriteLine("panel " + pw + "x" + ph + "px  margin " + (PanelMargin * 100).ToString("0") +
-                          "%  digits area " + avail.ToString("0") + "px  suffix='" + suffix + "'");
+                          "%  digits area " + avail.ToString("0") + "px  single suffix='" + suffix + "'");
         string[] tests = new string[] { "0.00", "9.99", "30.00", "99.99", "100.00",
                                         "999.99", "1000.00", "99999.99", "1234567.89", "--" };
-        int over = 0;
+        double[] pairRems = new double[] { 0.00, 1.00, 12.34, 44.88, 72.40, 100.00 };
+        int over = 0, pairOver = 0;
         using (Bitmap probe = new Bitmap(8, 8, PixelFormat.Format32bppArgb))
-        using (Graphics g = Graphics.FromImage(probe))
-        using (Font fc = new Font("Microsoft YaHei UI", ph * 0.27f, FontStyle.Bold, GraphicsUnit.Pixel)) {
-            SizeF sc = g.MeasureString("\u00A5", fc);
-            SizeF ssuf = g.MeasureString(suffix, fc);
-            Console.WriteLine("  currency sign stays at " + (ph * 0.27f).ToString("0") +
-                              "px (width " + sc.Width.ToString("0") + "px)  suffix width " +
-                              ssuf.Width.ToString("0") + "px");
-            for (int i = 0; i < tests.Length; i++) {
-                float size = DigitSizeFor(g, pw, ph, tests[i], sc.Width, ssuf.Width);
-                SizeF sd;
-                using (Font f = new Font("Arial", size, FontStyle.Bold, GraphicsUnit.Pixel))
-                    sd = g.MeasureString(tests[i], f);
-                float total = sd.Width + sc.Width + ssuf.Width;
-                bool fits = total <= avail + 0.5f;
-                if (!fits) over++;
-                Console.WriteLine("  " + tests[i].PadRight(11) +
-                                  " font=" + size.ToString("0.0").PadLeft(6) +
-                                  "px  digits=" + sd.Width.ToString("0").PadLeft(4) +
-                                  "px  number+sign=" + total.ToString("0").PadLeft(4) +
-                                  "px  " + (fits ? "fits" : "OVERFLOW"));
+        using (Graphics g = Graphics.FromImage(probe)) {
+            using (Font fc = new Font("Microsoft YaHei UI", ph * 0.27f, FontStyle.Bold, GraphicsUnit.Pixel)) {
+                SizeF sc = g.MeasureString("\u00A5", fc);
+                SizeF ssuf = g.MeasureString(suffix, fc);
+                Console.WriteLine("  single-value fallback: currency sign " + (ph * 0.27f).ToString("0") +
+                                  "px (width " + sc.Width.ToString("0") + "px)  suffix width " +
+                                  ssuf.Width.ToString("0") + "px");
+                for (int i = 0; i < tests.Length; i++) {
+                    float size = DigitSizeFor(g, pw, ph, tests[i], sc.Width, ssuf.Width);
+                    SizeF sd;
+                    using (Font f = new Font("Arial", size, FontStyle.Bold, GraphicsUnit.Pixel))
+                        sd = g.MeasureString(tests[i], f);
+                    float total = sd.Width + sc.Width + ssuf.Width;
+                    bool fits = total <= avail + 0.5f;
+                    if (!fits) over++;
+                    Console.WriteLine("  " + tests[i].PadRight(11) +
+                                      " font=" + size.ToString("0.0").PadLeft(6) +
+                                      "px  digits=" + sd.Width.ToString("0").PadLeft(4) +
+                                      "px  number+sign=" + total.ToString("0").PadLeft(4) +
+                                      "px  " + (fits ? "fits" : "OVERFLOW"));
+                }
+            }
+            Console.WriteLine("  horizontal plan pair (large labels, moderate numbers):");
+            for (int i = 0; i < pairRems.Length; i++) {
+                PlanPairMetrics pm = MeasurePlanPair(g, pw, ph, pairRems[i]);
+                SizeF w1, w2, lw1, lw2;
+                using (Font fb = new Font("Arial", pm.NumSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fl = new Font("Microsoft YaHei UI", pm.LabelSize, FontStyle.Regular, GraphicsUnit.Pixel)) {
+                    w1 = g.MeasureString(pm.UsedText, fb, new SizeF(10000, 10000), StringFormat.GenericTypographic);
+                    w2 = g.MeasureString(pm.RemText, fb, new SizeF(10000, 10000), StringFormat.GenericTypographic);
+                    lw1 = g.MeasureString("\u5DF2\u7528 %", fl, new SizeF(10000, 10000), StringFormat.GenericTypographic);
+                    lw2 = g.MeasureString("\u5269\u4F59 %", fl, new SizeF(10000, 10000), StringFormat.GenericTypographic);
+                }
+                float leftNum = pm.NumX1 - w1.Width / 2f, rightNum = pm.NumX2 + w2.Width / 2f;
+                float gap = (pm.NumX2 - w2.Width / 2f) - (pm.NumX1 + w1.Width / 2f);
+                float labelGap = (pm.NumX2 - lw2.Width / 2f) - (pm.NumX1 + lw1.Width / 2f);
+                float outerLeft = Math.Min(leftNum, pm.NumX1 - lw1.Width / 2f);
+                float outerRight = Math.Max(rightNum, pm.NumX2 + lw2.Width / 2f);
+                bool fits = outerLeft >= pw * 0.025f && outerRight <= pw * 0.975f &&
+                            gap >= pw * 0.05f && labelGap >= pw * 0.06f &&
+                            pm.LabelTop >= ph * 0.16f && pm.TickBottom <= ph * 0.85f;
+                if (!fits) pairOver++;
+                Console.WriteLine("  rem " + pm.RemText + " used " + pm.UsedText +
+                                  "  numFont=" + pm.NumSize.ToString("0.0") +
+                                  "  labelFont=" + pm.LabelSize.ToString("0.0") +
+                                  "  numGap=" + gap.ToString("0") +
+                                  "  labelW=" + Math.Max(lw1.Width, lw2.Width).ToString("0") +
+                                  "  ySpan=" + pm.LabelTop.ToString("0") + ".." + pm.TickBottom.ToString("0") +
+                                  " -> " + (fits ? "OK" : "FAIL"));
             }
         }
         int cols = tests.Length;
         if (writeSheet) {
-            // Two rows: the auto-fitting layout, and the old fixed-size one right under
-            // it, so the overflow it used to cause is visible at a glance.
-            using (Bitmap sheet = new Bitmap(cols * (pw + 12) + 12, ph * 2 + 60, PixelFormat.Format32bppArgb))
+            int y1 = 26, y2 = y1 + ph + 28, y3 = y2 + ph + 28;
+            using (Bitmap sheet = new Bitmap(cols * (pw + 12) + 12, y3 + ph + 12, PixelFormat.Format32bppArgb))
             using (Graphics sg = Graphics.FromImage(sheet)) {
                 sg.Clear(Color.FromArgb(255, 236, 238, 244));
                 using (Font tag = new Font("Arial", 16, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Brush tb = new SolidBrush(Color.FromArgb(255, 70, 70, 80))) {
-                    sg.DrawString("AUTO FIT (new): digits shrink as needed", tag, tb, 12, 6);
-                    sg.DrawString("FIXED SIZE (old): did not fit the tablet", tag, tb, 12, 24 + ph + 12);
+                    sg.DrawString("HORIZONTAL PAIR: larger labels, moderate numbers + warm orange bar", tag, tb, 12, 5);
+                    sg.DrawString("SINGLE FALLBACK AUTO FIT (extra / offline)", tag, tb, 12, y1 + ph + 8);
+                    sg.DrawString("FIXED SIZE (old): did not fit the tablet", tag, tb, 12, y2 + ph + 8);
                 }
-                for (int i = 0; i < cols; i++) {
-                    using (Bitmap pn = BuildPanel(pw, ph, tests[i]))
-                        sg.DrawImage(pn, 12 + i * (pw + 12), 24, pw, ph);
-                    using (Bitmap pn = BuildPanelFixed(pw, ph, tests[i]))
-                        sg.DrawImage(pn, 12 + i * (pw + 12), 24 + ph + 18, pw, ph);
+                using (Brush black = new SolidBrush(Color.FromArgb(255, 17, 19, 21))) {
+                    for (int i = 0; i < cols; i++) {
+                        float x = 12 + i * (pw + 12);
+                        if (i < pairRems.Length) {
+                            sg.FillRectangle(black, x, y1, pw, ph);
+                            using (Bitmap pn = BuildPlanPairPanel(pw, ph, pairRems[i], 0.84))
+                                sg.DrawImage(pn, x, y1, pw, ph);
+                        }
+                        sg.FillRectangle(black, x, y2, pw, ph);
+                        using (Bitmap pn = BuildPanel(pw, ph, tests[i]))
+                            sg.DrawImage(pn, x, y2, pw, ph);
+                        sg.FillRectangle(black, x, y3, pw, ph);
+                        using (Bitmap pn = BuildPanelFixed(pw, ph, tests[i]))
+                            sg.DrawImage(pn, x, y3, pw, ph);
+                    }
                 }
                 sheet.Save(Path.Combine(_baseDir, "_panel_sheet.png"), ImageFormat.Png);
             }
-            Console.WriteLine("  panel sheet -> _panel_sheet.png (auto-fit on top, old fixed size below)");
+            Console.WriteLine("  panel sheet -> _panel_sheet.png (A2 pair on top, single auto-fit middle)");
         }
-        Console.WriteLine("  verdict: " + (over == 0
+        Console.WriteLine("  verdict: " + (over == 0 && pairOver == 0
             ? "OK - every number fits inside the tablet screen"
-            : "FAIL - " + over + " numbers overflow the panel"));
+            : "FAIL - single overflow " + over + ", pair overflow " + pairOver));
     }
 
-    Bitmap BuildPanel(int pw, int ph) { return BuildPanel(pw, ph, BalanceText()); }
+    Bitmap BuildPanel(int pw, int ph) {
+        if (_panelSuffix == "%" && !_showStale && !double.IsNaN(DrawnBalance))
+            return BuildPlanPairPanel(pw, ph, DrawnBalance, MonthElapsedFracAt(_planResetAt, NowUnix()));
+        return BuildPanel(pw, ph, BalanceText());
+    }
+
+    class PlanPairMetrics {
+        public string UsedText, RemText;
+        public float UsedFrac, LabelSize, NumSize;
+        public float NumX1, NumX2, LabelRectCy, NumRectCy, BarCy, BarH, LabelTop, TickBottom;
+    }
+
+    static PlanPairMetrics MeasurePlanPair(Graphics g, float W, float H, double remainingPct) {
+        PlanPairMetrics pm = new PlanPairMetrics();
+        double rem = Math.Round(Math.Max(0.0, Math.Min(100.0, remainingPct)), 2);
+        double used = Math.Round(100.0 - rem, 2);
+        pm.RemText = rem.ToString("0.00", CultureInfo.InvariantCulture);
+        pm.UsedText = used.ToString("0.00", CultureInfo.InvariantCulture);
+        pm.UsedFrac = (float)(used / 100.0);
+        // Larger CJK labels above moderate side-by-side numbers, shifted slightly
+        // upward in the screen so the group fills the upper half better.
+        pm.LabelSize = H * 0.195f;
+        float baseNum = H * 0.25f;
+        pm.NumX1 = W * 0.26f;
+        pm.NumX2 = W * 0.74f;
+        float D = pm.NumX2 - pm.NumX1;
+        float minGap = W * (34f / 520f), margin = W * (24f / 520f);
+        float w1, w2;
+        using (Font fb = new Font("Arial", baseNum, FontStyle.Bold, GraphicsUnit.Pixel)) {
+            w1 = g.MeasureString(pm.UsedText, fb, new SizeF(10000, 10000), StringFormat.GenericTypographic).Width;
+            w2 = g.MeasureString(pm.RemText, fb, new SizeF(10000, 10000), StringFormat.GenericTypographic).Width;
+        }
+        float scale = 1f;
+        if (w1 + w2 > 1f) scale = Math.Min(scale, 2f * (D - minGap) / (w1 + w2));
+        if (w1 > 1f) scale = Math.Min(scale, 2f * (pm.NumX1 - margin) / w1);
+        if (w2 > 1f) scale = Math.Min(scale, 2f * ((W - margin) - pm.NumX2) / w2);
+        if (scale > 1f) scale = 1f;
+        if (scale < 0.65f) scale = 0.65f;
+        pm.NumSize = baseNum * scale;
+
+        float hl = pm.LabelSize * 0.92f, hn = pm.NumSize * 0.74f;
+        pm.BarH = H * 0.028f;
+        float th = pm.BarH * 2.35f;
+        float gap1 = H * 0.040f, gap2 = H * 0.065f;
+        float totalH = hl + gap1 + hn + gap2 + th;
+        float top = (H - totalH) / 2f - H * 0.035f;
+        float labelInkY = top + hl / 2f;
+        float numInkY = top + hl + gap1 + hn / 2f;
+        float tickTop = top + hl + gap1 + hn + gap2;
+        pm.LabelRectCy = labelInkY - pm.LabelSize * 0.045f;
+        pm.NumRectCy = numInkY + pm.NumSize * 0.025f;
+        pm.BarCy = tickTop + th / 2f;
+        pm.LabelTop = top;
+        pm.TickBottom = tickTop + th;
+        return pm;
+    }
+
+    static void DrawPairText(Graphics g, string txt, Font f, Color col, float cx, float rectCy, float boxW) {
+        using (StringFormat sf = (StringFormat)StringFormat.GenericTypographic.Clone())
+        using (Brush main = new SolidBrush(col))
+        using (Brush shadow = new SolidBrush(Color.FromArgb(85, 0, 0, 0))) {
+            sf.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+            sf.Alignment = StringAlignment.Center;
+            sf.LineAlignment = StringAlignment.Center;
+            float boxH = f.Size * 1.8f;
+            RectangleF r = new RectangleF(cx - boxW / 2f, rectCy - boxH / 2f, boxW, boxH);
+            g.DrawString(txt, f, shadow, new RectangleF(r.X + 1f, r.Y + 1f, r.Width, r.Height), sf);
+            g.DrawString(txt, f, main, r, sf);
+        }
+    }
+
+    Bitmap BuildPlanPairPanel(int pw, int ph, double remainingPct, double elapsedFrac) {
+        Bitmap panel = new Bitmap(pw, ph, PixelFormat.Format32bppArgb);
+        using (Graphics g = Graphics.FromImage(panel)) {
+            g.SmoothingMode = SmoothingMode.HighQuality;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = TextRenderingHint.AntiAlias;
+            float W = pw, H = ph;
+            PlanPairMetrics pm = MeasurePlanPair(g, W, H, remainingPct);
+            using (Font fl = new Font("Microsoft YaHei UI", pm.LabelSize, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fb = new Font("Arial", pm.NumSize, FontStyle.Bold, GraphicsUnit.Pixel)) {
+                DrawPairText(g, "\u5DF2\u7528 %", fl, Color.FromArgb(240, 255, 184, 107), pm.NumX1, pm.LabelRectCy, W * 0.46f);
+                DrawPairText(g, "\u5269\u4F59 %", fl, Color.FromArgb(255, 184, 196, 220), pm.NumX2, pm.LabelRectCy, W * 0.46f);
+                DrawPairText(g, pm.UsedText, fb, PlanBarFill, pm.NumX1, pm.NumRectCy, W * 0.44f);
+                DrawPairText(g, pm.RemText, fb, Color.FromArgb(255, 238, 243, 252), pm.NumX2, pm.NumRectCy, W * 0.44f);
+            }
+            DrawPlanBar(g, W, H, pm.BarCy, pm.UsedFrac, elapsedFrac);
+        }
+        return panel;
+    }
 
     // The old behaviour: the digits were always drawn at H*0.48 with no width check,
     // which is what let "100.00" run off the tablet. Kept only so --panelcheck can
@@ -5603,10 +5714,8 @@ public sealed class DshPet : Form {
                 sf.Alignment = StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
 
-                // Caption size. It used to be 0.21H, sized for the four-CJK-character
-                // "剩余额度"; the template's caption is the much narrower "month", so
-                // there is room to make it read properly. 0.28H still clears the number
-                // below (RunRingTest's panel check covers the fit).
+                // Single-value fallback caption (extra CNY or offline). Plan percentage
+                // mode uses BuildPlanPairPanel instead.
                 float fLabel = H * 0.28f;
                 using (Font f = new Font("Microsoft YaHei UI", fLabel, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Brush shadow = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
@@ -5657,66 +5766,32 @@ public sealed class DshPet : Form {
                     }
                 }
             }
-
-            // Month quota progress bar with its time tick, in plan (%) mode only.
-            if (_panelSuffix.Length > 0 && !_showStale && !double.IsNaN(DrawnBalance))
-                DrawPlanBar(g, W, H);
         }
         return panel;
     }
 
     // ---- month quota bar on the tablet ---------------------------------------
-    // A thin capsule bar under the number: fill = the same remaining percentage
-    // the number shows, tick = where the month window stands in time. Both are
-    // drawn in PANEL space, so DrawImage's 3-point parallelogram mapping gives
-    // them the tablet's tilt/skew for free - drawing them in screen space would
-    // leave a level bar floating across a slanted screen.
-    static readonly Color PlanBarFill  = Color.FromArgb(255, 226, 231, 240);  // silver-white fill
-    static readonly Color PlanBarTrack = Color.FromArgb(70, 255, 255, 255);   // faint track on the dark screen
-    static readonly Color PlanBarTick  = Color.FromArgb(255, 74, 78, 90);     // dark-grey pointer core
-    static readonly Color PlanBarTickRim = Color.FromArgb(245, 244, 246, 250); // light halo around the pointer
-
-    // The tablet ARTWORK is tilted more than the quad the panel text is mapped
-    // onto: the sprite's screen/frame edges run at slope -0.11185 (-6.39 deg;
-    // measured 2026-12-23, top edge over x 420..690, bottom agrees), while the
-    // quad top edge is (643-663)/(707-382) = -0.06154 (-3.52 deg). Short glyph
-    // runs never showed the 2.87 deg gap, but a full-width bar laid along the
-    // quad axis sat visibly un-parallel to the bezel. So the bar group carries
-    // this extra rotation in panel space; the quad mapping (uniform scale per
-    // axis, axes square) carries it to the screen unchanged. Sign flips under
-    // the mirror because the whole sprite does.
-    const float PlanBarTiltFixDeg = 2.87f;
+    // Used-quota fill on the same 0..1 left-to-right scale as the elapsed-time tick:
+    // fill end before tick = consumption slower than time (healthy). Drawn in panel
+    // space and mapped by the SAME quad as the text, so no local tilt hack is needed.
+    static readonly Color PlanBarFill       = Color.FromArgb(255, 255, 184, 107); // warm orange #FFB86B
+    static readonly Color PlanBarTrack      = Color.FromArgb(62, 175, 192, 224);
+    static readonly Color PlanBarTick       = Color.FromArgb(250, 247, 249, 253);
+    static readonly Color PlanBarTickKeyline = Color.FromArgb(190, 15, 20, 30);
 
     static GraphicsPath PillPath(float x, float y, float w, float h)
     {
         GraphicsPath p = new GraphicsPath();
-        if (w < h) w = h;                           // keep both caps circular
-        p.AddArc(x, y, h, h, 90f, 180f);            // left cap
-        p.AddArc(x + w - h, y, h, h, 270f, 180f);   // right cap
-        p.CloseFigure();
-        return p;
-    }
-
-    // Rounded rectangle path (same geometry as RingBadge.BadgeRoundRect, kept
-    // local because this class builds the tablet panel).
-    static GraphicsPath PanelRoundRect(RectangleF r, float rad)
-    {
-        GraphicsPath p = new GraphicsPath();
-        float dd = Math.Min(rad * 2f, Math.Min(r.Width, r.Height));
-        if (dd <= 0.5f) { p.AddRectangle(r); return p; }
-        p.AddArc(r.X, r.Y, dd, dd, 180f, 90f);
-        p.AddArc(r.Right - dd, r.Y, dd, dd, 270f, 90f);
-        p.AddArc(r.Right - dd, r.Bottom - dd, dd, dd, 0f, 90f);
-        p.AddArc(r.X, r.Bottom - dd, dd, dd, 90f, 90f);
+        if (w < h) w = h;
+        p.AddArc(x, y, h, h, 90f, 180f);
+        p.AddArc(x + w - h, y, h, h, 270f, 180f);
         p.CloseFigure();
         return p;
     }
 
     // Remaining-time fraction of the month window, 0..1; < 0 = unknown.
-    // subscriptionBalance.expireTime is the window END; Kimi bills the plan on
-    // a monthly cycle, so the START is one calendar month before it (checked
-    // against the Kimi UI: expire 2026-12-29T00:00Z -> window 11-29..12-29, and
-    // on 12-23 its "month" tick sat at 82 %, i.e. 18 % remaining).
+    // subscriptionBalance.expireTime is the window END; window START is one
+    // calendar month before it. Ring code keeps its own remaining-time scale.
     static double MonthRemainFracAt(double endUnix, double nowUnix)
     {
         if (double.IsNaN(endUnix)) return -1.0;
@@ -5732,59 +5807,43 @@ public sealed class DshPet : Form {
         } catch { return -1.0; }
     }
 
-    void DrawPlanBar(Graphics g, float W, float H)
+    static double MonthElapsedFracAt(double endUnix, double nowUnix)
+    {
+        double r = MonthRemainFracAt(endUnix, nowUnix);
+        return r < 0.0 ? -1.0 : 1.0 - r;
+    }
+
+    void DrawPlanBar(Graphics g, float W, float H, float cy, double usedFrac, double elapsedFrac)
     {
         float bx0 = W * 0.105f, bx1 = W * 0.895f;
         float bw = bx1 - bx0;
-        float bh = H * 0.044f;
-        float by = H * 0.895f;
-        float cy = by + bh / 2f;
+        float bh = H * 0.028f;
+        float by = cy - bh / 2f;
 
-        // Extra rotation about the bar centre so the finished bar lies parallel
-        // to the artwork's bezel, not to the quad (see PlanBarTiltFixDeg).
-        GraphicsState gs = g.Save();
-        try {
-            float pc = (bx0 + bx1) / 2f;
-            g.TranslateTransform(pc, cy);
-            g.RotateTransform(_mirror ? PlanBarTiltFixDeg : -PlanBarTiltFixDeg);
-            g.TranslateTransform(-pc, -cy);
+        using (GraphicsPath track = PillPath(bx0, by, bw, bh))
+        using (Brush tb = new SolidBrush(PlanBarTrack))
+            g.FillPath(tb, track);
 
-            using (GraphicsPath track = PillPath(bx0, by, bw, bh))
-            using (Brush tb = new SolidBrush(PlanBarTrack))
-                g.FillPath(tb, track);
+        if (usedFrac < 0.0) usedFrac = 0.0;
+        if (usedFrac > 1.0) usedFrac = 1.0;
+        float fw = (float)(bw * usedFrac);
+        if (fw > 0.5f)
+        {
+            using (GraphicsPath fill = PillPath(bx0, by, fw, bh))
+            using (Brush fb = new SolidBrush(PlanBarFill))
+                g.FillPath(fb, fill);
+        }
 
-            double frac = DrawnBalance / 100.0;
-            if (frac < 0.0) frac = 0.0;
-            if (frac > 1.0) frac = 1.0;
-            float fw = (float)(bw * frac);
-            if (fw > 0.5f)
-            {
-                using (GraphicsPath fill = PillPath(bx0, by, fw, bh))
-                using (Brush fb = new SolidBrush(PlanBarFill))
-                    g.FillPath(fb, fill);
-            }
-
-            double tf = MonthRemainFracAt(_planResetAt, NowUnix());
-            if (tf >= 0.0)
-            {
-                // Month time pointer. The first version was a 6.6 x 32 px grey
-                // line in panel space - about 1.4 x 6.6 screen px at the 340
-                // widget, and grey-on-silver was too quiet to spot. Now it is
-                // a fat pill twice as tall, dark-grey core with a light halo so
-                // it stands out on the silver fill AND on the dark track.
-                float tx = bx0 + bw * (float)tf;
-                float tw = H * 0.045f;                    // ~14.2 px -> 3 screen px
-                float th = bh * 3.30f;                    // ~45.7 px -> 9.5 screen px
-                float hx = tw + 3.6f;                     // halo pill, 1.8 px each side
-                float hy = th + 3.6f;
-                using (GraphicsPath op = PanelRoundRect(new RectangleF(tx - hx / 2f, cy - hy / 2f, hx, hy), hx / 2f))
-                using (Brush ob = new SolidBrush(PlanBarTickRim))
-                    g.FillPath(ob, op);
-                using (GraphicsPath ip = PanelRoundRect(new RectangleF(tx - tw / 2f, cy - th / 2f, tw, th), tw / 2f))
-                using (Brush ib = new SolidBrush(PlanBarTick))
-                    g.FillPath(ib, ip);
-            }
-        } finally { g.Restore(gs); }
+        if (elapsedFrac >= 0.0)
+        {
+            if (elapsedFrac > 1.0) elapsedFrac = 1.0;
+            float tx = bx0 + bw * (float)elapsedFrac;
+            float tw = W * 0.0090f, th = bh * 2.35f;
+            using (Brush kb = new SolidBrush(PlanBarTickKeyline))
+                g.FillRectangle(kb, tx - tw / 2f - 1.2f, cy - th / 2f - 1.0f, tw + 2.4f, th + 2.0f);
+            using (Brush ib = new SolidBrush(PlanBarTick))
+                g.FillRectangle(ib, tx - tw / 2f, cy - th / 2f, tw, th);
+        }
     }
 
     // Pick the three quad vertices GDI+ needs for the panel parallelogram: TOP-LEFT,
@@ -5850,38 +5909,7 @@ public sealed class DshPet : Form {
         return (double.IsNaN(p5) ? "-" : p5.ToString("0", CultureInfo.InvariantCulture)) +
                "|" + (double.IsNaN(p7) ? "-" : p7.ToString("0", CultureInfo.InvariantCulture)) +
                "|" + MinKey(m5) + "/" + MinKey(m7) +
-               "|" + (stale ? "s" : "-") +
-               "|" + ((int)Math.Round(_ringFontPx));
-    }
-
-    // The size the tablet's own percentage is drawn at, in sprite px. The badge
-    // numbers take it as a FLOOR, so the new readouts are never smaller than the
-    // monthly one (that was the whole complaint about the first draft). Measured
-    // from a 5-character readout, the common case, so the badge does not resize
-    // as the live balance changes width.
-    void ComputeRingFontPx() {
-        try {
-            int pw, ph;
-            PanelSize(out pw, out ph);
-            if (pw < 8 || ph < 8) return;
-            float lw = (float)Math.Sqrt(Math.Pow(_fx[1] - _fx[0], 2) + Math.Pow(_fy[1] - _fy[0], 2));
-            if (lw <= 1f) return;
-            float size;
-            using (Bitmap probe = new Bitmap(8, 8, PixelFormat.Format32bppArgb))
-            using (Graphics g = Graphics.FromImage(probe)) {
-                float signW = 0f, sufW = 0f;
-                using (Font fc = new Font("Microsoft YaHei UI", ph * 0.27f, FontStyle.Bold, GraphicsUnit.Pixel)) {
-                    if (_panelSym.Length > 0) signW = g.MeasureString(_panelSym, fc).Width;
-                    if (_panelSuffix.Length > 0) sufW = g.MeasureString(_panelSuffix, fc).Width;
-                }
-                size = DigitSizeFor(g, pw, ph, "99.99", signW, sufW);
-            }
-            // panel bitmap px -> widget px -> SPRITE px. _fx is already scaled by
-            // _scale, so the second division is what puts the number back in the
-            // space the badge is authored in (dividing only once gave 21 px).
-            double toSprite = (lw / pw) / (_scale > 0 ? _scale : 1.0);
-            _ringFontPx = Math.Max(24.0, size * toSprite);
-        } catch { }
+               "|" + (stale ? "s" : "-");
     }
 
     // Whatever the badge currently knows, as one plain struct.
@@ -5893,7 +5921,7 @@ public sealed class DshPet : Form {
         double p7 = dead ? double.NaN : _ring7dPct;
         double m5 = double.IsNaN(_ring5hResetAt) ? double.NaN : Math.Max(0, (_ring5hResetAt - now) / 60.0);
         double m7 = double.IsNaN(_ring7dResetAt) ? double.NaN : Math.Max(0, (_ring7dResetAt - now) / 60.0);
-        return new RingBadgeData(p5, p7, m5, m7, stale, _ringFontPx);
+        return new RingBadgeData(p5, p7, m5, m7, stale);
     }
 
     // The ring badge is drawn from a cached bitmap, rebuilt only when RingKey()
@@ -6170,8 +6198,8 @@ public sealed class DshPet : Form {
             bool spendArms = !_testRollbackSeen && !_snapSynced;
             double take = 0;
             if (!_bowlPending() && _dueGap <= 0 && _pendingStep <= 0 && _cueGrace <= 0) {
-                if (_pending >= _step - 1e-9) take = _step;
-                else if (_pending > 1e-9) take = Math.Round(_pending, 2);   // sub-cent sliver
+                if (_pending >= StepYuan - 1e-9) take = StepYuan;
+                else if (_pending > 1e-9) take = Math.Round(_pending, 4);   // sub-step sliver
             }
             if (take > 0) {
                 if (DiagBalance) Log("TAKE take=" + take.ToString("0.0000") +
@@ -6877,7 +6905,6 @@ public sealed class DshPet : Form {
 
         if (!double.IsNaN(planRemain) && planRemain > 0.5) {
             value = Math.Round(planRemain, 2);
-            _step = 1.0;
             _panelLabel = "month";                          // caption from the template
             _panelSym = "";
             _panelSuffix = "%";
@@ -6887,7 +6914,6 @@ public sealed class DshPet : Form {
                 return false;
             }
             value = Math.Round(extraCny, 4);
-            _step = 0.01;
             _panelLabel = "\u989D\u5916\u989D\u5EA6";        // Extra Usage balance
             _panelSym = "\u00A5";
             _panelSuffix = "";
@@ -7119,6 +7145,7 @@ public sealed class DshPet : Form {
                 _testOffset = 0;
                 _pending = 0;
                 _pendingStep = 0;
+                _demoLeft = 0;                     // also stops a running charge rehearsal
                 _dueGap = 0;
                 // The books were re-anchored below the readout: that money vanished while
                 // nobody was watching, so the countdown says "--" rather than inventing a
@@ -7183,20 +7210,33 @@ public sealed class DshPet : Form {
                 topUp = true;                 // ...and never a fresh debt
             } else if (bal > prevReal + 1e-6) {
                 // ------------------------------------------------------ top-up --
-                // The server balance went UP. This is money being added, not a
-                // correction, so the readout must NOT follow it: the difference
-                // goes into _creditPending and is only collected when the player
-                // drags the bowl of rice onto the girl. Until then the printed
-                // number stays exactly where it was.
-                _bookedBal = double.IsNaN(_bookedBal) ? bal : _bookedBal;   // freeze
-                StartCredit(Math.Round(bal - prevReal, 4));
-                // Remember whether this bump came from the rehearsal, so the poll that
-                // takes it away again can be told apart from real spending.
-                if (_inTestTopUp) {
-                    _testBumpAmount = Math.Round(bal - prevReal, 4);
-                    _testBumpFrom = prevReal;
+                // The server balance went UP. Without a rice bowl there is nothing to
+                // freeze the readout for: apply the higher figure immediately, just like
+                // PollNow's wantSnap=true rule for a rise. Parking it in _creditPending
+                // would freeze the readout forever (only feeding a bowl reduces it) and
+                // swallow later real spending into the pending credit with no cues.
+                if (!KimiHasRiceArt()) {
+                    _bookedAt = bal;
+                    _bookedBal = bal;
+                    _creditPending = 0;
+                    _testOffset = 0;
+                    _pending = 0;
+                    _pendingStep = 0;
+                    _dueGap = 0;
+                    topUp = true;
+                } else {
+                    // The readout must NOT follow it until the player drags the rice
+                    // bowl onto the girl; the difference goes into _creditPending.
+                    _bookedBal = double.IsNaN(_bookedBal) ? bal : _bookedBal;   // freeze
+                    StartCredit(Math.Round(bal - prevReal, 4));
+                    // Remember whether this bump came from the rehearsal, so the poll
+                    // that takes it away again can be told apart from real spending.
+                    if (_inTestTopUp) {
+                        _testBumpAmount = Math.Round(bal - prevReal, 4);
+                        _testBumpFrom = prevReal;
+                    }
+                    topUp = true;
                 }
-                topUp = true;
             } else if (bal < prevReal - 1e-6 && _creditPending > StepYuan * 0.5) {
                 // The server figure moved DOWN while a top-up is uncollected.
                 //
@@ -7284,9 +7324,10 @@ public sealed class DshPet : Form {
                 }
                 if (owed >= _pendingStep - 1e-9) owed = Math.Round(owed - _pendingStep, 4);
                 else owed = 0;                    // the cue in flight already covers it
-                // one cue is one cent, so cap the queue to keep a huge jump from
-                // turning into minutes of animation
-                double cap = _step * MaxCuesPerPoll;
+                // one cue is StepYuan (0.01), so cap the queue to keep a huge jump from
+                // turning into minutes of animation; anything above the cap stays in
+                // _bookedAt - bal and is re-derived on the next poll.
+                double cap = StepYuan * MaxCuesPerPoll;
                 if (owed > cap) owed = cap;
                 _pending = owed < 1e-9 ? 0 : owed;
                 if (_pending > 1e-9 && _dueGap <= 0) _dueGap = 0;   // first cue now
@@ -7663,6 +7704,13 @@ public sealed class DshPet : Form {
                     cap = pet.MenuBounds();
                     pet.CaptureRegion(Path.Combine(baseDir, "_menu_4_testtop.png"), cap, 10);
                     Console.WriteLine("test-topup menu rect: " + cap);
+                    pet.OpenThemeMenu();
+                    break;
+                case 5:
+                    Console.WriteLine("theme menu report: " + pet.MenuReport());
+                    cap = pet.MenuBounds();
+                    pet.CaptureRegion(Path.Combine(baseDir, "_menu_5_theme.png"), cap, 10);
+                    Console.WriteLine("theme menu rect: " + cap);
                     break;
                 default:
                     mt.Stop();
@@ -7705,6 +7753,8 @@ public sealed class DshPet : Form {
             pet.RunInertiaTest();             // a thrown bowl keeps its momentum
             Console.WriteLine();
             pet.RunTestTopUpDebtTest();       // an unclaimed rehearsal is never debt
+            Console.WriteLine();
+            pet.RunCueStepTest();             // fixed 0.01 cue quantum + honest demo labels
             Console.WriteLine();
             pet.PrintBowlSkipSummary();       // how many groups the absent bowl prop skipped
             Console.WriteLine();
@@ -7787,6 +7837,15 @@ public sealed class DshPet : Form {
         if (Array.IndexOf(args, "--manualradar") >= 0) {
             pet.NoSaveForTest();
             pet.RunManualRadarTest();
+            Console.WriteLine("done");
+            Application.Exit();
+            return;
+        }
+
+        // Standalone: cue step and rehearsal consistency (both panel modes).
+        if (Array.IndexOf(args, "--cuestep") >= 0) {
+            pet.NoSaveForTest();
+            pet.RunCueStepTest();
             Console.WriteLine("done");
             Application.Exit();
             return;
@@ -7884,7 +7943,7 @@ public sealed class DshPet : Form {
             Console.WriteLine("step=" + pet.StepValue.ToString("0.##") +
                               " per cue, " + pet.CueGapText + "s apart" +
                               "   (one cent per animation)");
-            // Size presets: prove each cup lands on the intended pixel edge.
+            // Size presets: prove each preset lands on the intended pixel edge.
             Console.WriteLine("sizes: " + pet.SizePresetReport());
             Console.WriteLine("menu : " + pet.MenuReport());
             // single reading, then watch every tick
@@ -8010,6 +8069,7 @@ public sealed class DshPet : Form {
     // clears in-flight animation state so self-test scenarios stay independent
     public void ResetDemoForTest() {
         _hits.Clear(); _floaters.Clear(); _pendingStep = 0; _demoLeft = 0; _dueGap = 0;
+        _testOffset = 0;
         // _pending has to go as well: leaving a queue of owed cents behind made every
         // scenario after a spending test keep firing cues of its own (the animation
         // tail check then measured those instead of the animation it created).
@@ -8631,6 +8691,25 @@ public sealed class DshPet : Form {
             }
             sb.Append("]");
         }
+        if (_themeItem != null) {
+            RefreshMenuChecks();
+            sb.Append(" themes=[");
+            for (int i = 0; i < _themeItem.DropDownItems.Count; i++) {
+                if (i > 0) sb.Append(", ");
+                ToolStripMenuItem ti = _themeItem.DropDownItems[i] as ToolStripMenuItem;
+                if (ti != null) sb.Append(ti.Text).Append(ti.Checked ? "*" : "");
+            }
+            sb.Append("]");
+        }
+        if (_demoItem != null) {
+            RefreshMenuChecks();
+            sb.Append(" demos=[");
+            for (int i = 0; i < _demoItem.DropDownItems.Count; i++) {
+                if (i > 0) sb.Append(", ");
+                sb.Append(_demoItem.DropDownItems[i].Text);
+            }
+            sb.Append("]");
+        }
         // The recharge rehearsal must be reachable from the menu, otherwise the
         // bowl can only be tested by actually paying.
         for (int i = 0; i < _menu.Items.Count; i++) {
@@ -8901,7 +8980,7 @@ public sealed class DshPet : Form {
         // and since the reference shot is taken before the first tick settles the
         // expression, the reference (smile) and the final frame (worried) differed by the
         // whole sprite - 137k pixels of "leftover" that were nothing of the sort. Found by
-        // following 硬盘更新流程.md §3 at 23:56. Pin the daytime face and settle it first.
+        // following the documented update procedure at 23:56. Pin the daytime face and settle it first.
         _nightOn = false;
         SetExpression(EXPR_HAPPY);
         ResetDemoForTest();
@@ -9570,6 +9649,12 @@ public sealed class DshPet : Form {
     // as a rollback. This replays that whole sequence rather than just calling
     // OnRiceFed directly.
     public void RunFeedPauseTest() {
+        if (!KimiHasRiceArt()) {
+            Console.WriteLine("feed quiet period (offline)");
+            Console.WriteLine("  SKIP - no rice bowl prop in this port (rice.png absent by design)");
+            NoteBowlSkip();
+            return;
+        }
         GoOffline();
         _noNetwork = true;
         Console.WriteLine("quiet period after a meal (offline)");
@@ -9642,6 +9727,157 @@ public sealed class DshPet : Form {
         ResetDemoForTest();
     }
 
+    // ---- cue quantum and rehearsal labels (offline) ------------------------------
+    // Every cue - real or rehearsal, plan% or Extra Usage CNY - must be exactly
+    // StepYuan (0.01). Regression for _step = 1.0 in plan mode, which clamped
+    // DemoCharge(0.05) up to 1.0 and played ONE -1% cue while the menu label still
+    // promised "-0.05 (5 times)" and dropped the readout by 1.00.
+    string _lastCollectedFloaterText = "";
+    List<double> CollectCueSteps(int maxTicks) {
+        List<double> steps = new List<double>();
+        double prev = DrawnBalance;
+        _lastCollectedFloaterText = "";
+        for (int i = 0; i < maxTicks; i++) {
+            PumpTicks(1);
+            if (!double.IsNaN(prev)) {
+                double d = Math.Round(prev - DrawnBalance, 4);
+                if (d > 1e-9) {
+                    steps.Add(d);
+                    if (_floaters.Count > 0) _lastCollectedFloaterText = _floaters[_floaters.Count - 1].Text;
+                }
+            }
+            prev = DrawnBalance;
+            if (_demoLeft == 0 && _pendingStep <= 0 && _dueGap <= 0 && _pending <= 1e-9) break;
+        }
+        return steps;
+    }
+
+    static bool AllUnitSteps(List<double> steps) {
+        for (int i = 0; i < steps.Count; i++) {
+            if (Math.Abs(steps[i] - StepYuan) > 1e-6) return false;
+        }
+        return true;
+    }
+
+    ToolStripMenuItem FindMenuItemByText(string text) {
+        for (int i = 0; i < _menu.Items.Count; i++) {
+            ToolStripMenuItem mi = _menu.Items[i] as ToolStripMenuItem;
+            if (mi != null && mi.Text == text) return mi;
+        }
+        return null;
+    }
+
+    public void RunCueStepTest() {
+        GoOffline();
+        _noNetwork = true;
+        NoSaveForTest();
+        Console.WriteLine("cue step & rehearsal consistency (offline)");
+        bool ok = true;
+
+        // --- plan percentage mode (% suffix) ---
+        _panelSuffix = "%";
+        ResetDemoForTest();
+        ApplyBalancePublic(55.12, true);
+        PumpTicks(2);
+        RefreshMenuChecks();
+        string lbl0 = _demoItem.DropDownItems[0].Text;
+        string lbl2 = _demoItem.DropDownItems[2].Text;
+        bool labelOk = lbl0 == "-0.05%  (5 \u6B21)" && lbl2 == "-0.5%  (50 \u6B21)";
+
+        // Clicking the actual "-0.05" menu item plays five -0.01% cues (total -0.05).
+        ((ToolStripMenuItem)_demoItem.DropDownItems[0]).PerformClick();
+        List<double> demoSteps = CollectCueSteps(400);
+        double demoAfter = DrawnBalance;
+        bool demoOk = demoSteps.Count == 5 && AllUnitSteps(demoSteps) && Math.Abs(demoAfter - 55.07) < 1e-6;
+
+        // "Refresh now" restores the real balance and clears the rehearsal offset.
+        ApplyBalancePublic(55.12, true);
+        bool snapRestores = Math.Abs(DrawnBalance - 55.12) < 1e-6 && _testOffset == 0;
+
+        // "Test one charge effect" plays exactly ONE 0.01 cue (-0.01%).
+        ToolStripMenuItem testMi = FindMenuItemByText(S_TEST);
+        List<double> oneSteps = new List<double>();
+        if (testMi != null) { testMi.PerformClick(); oneSteps = CollectCueSteps(200); }
+        double oneAfter = DrawnBalance;
+        string oneFloater = _lastCollectedFloaterText;
+        bool oneOk = testMi != null && oneSteps.Count == 1 && AllUnitSteps(oneSteps) &&
+                     Math.Abs(oneAfter - 55.11) < 1e-6 && oneFloater == "-0.01%";
+
+        // A real 0.05% drop from the server also plays five 0.01% cues, not one merged -0.05%.
+        ApplyBalancePublic(55.12, true);
+        ApplyBalancePublic(55.07, false);
+        List<double> realSteps = CollectCueSteps(400);
+        bool realOk = realSteps.Count == 5 && AllUnitSteps(realSteps) &&
+                      Math.Abs(DrawnBalance - 55.07) < 1e-6 && _pending <= 1e-9;
+
+        // Larger menu demos are not silently truncated to 40 cues behind the label's back.
+        ResetDemoForTest();
+        ApplyBalancePublic(55.12, true);
+        DemoCharge(0.5);
+        List<double> bigSteps = CollectCueSteps(900);
+        bool bigOk = bigSteps.Count == 50 && AllUnitSteps(bigSteps) && Math.Abs(DrawnBalance - 54.62) < 1e-6;
+
+        // And a long demo can always be cancelled by "refresh now".
+        DemoCharge(1.0);
+        PumpTicks(40);
+        int leftBeforeSnap = _demoLeft;
+        ApplyBalancePublic(55.12, true);
+        List<double> afterSnapSteps = CollectCueSteps(120);
+        bool cancelOk = leftBeforeSnap > 0 && _demoLeft == 0 && afterSnapSteps.Count == 0 &&
+                        Math.Abs(DrawnBalance - 55.12) < 1e-6;
+
+        ok = ok && labelOk && demoOk && snapRestores && oneOk && realOk && bigOk && cancelOk;
+
+        // No rice bowl in this port: a non-snap balance RISE (e.g. monthly reset or
+        // top-up fed straight to ApplyBalance) must apply immediately with no
+        // _creditPending left behind to swallow the following real charges.
+        ApplyBalancePublic(30.00, true);
+        ApplyBalancePublic(38.00, false);        // non-snap rise: silent re-anchor
+        bool riseApplies = Math.Abs(DrawnBalance - 38.00) < 1e-6 && _creditPending == 0 &&
+                           _pending <= 1e-9 && _pendingStep <= 0;
+        ApplyBalancePublic(37.95, false);        // then spend 0.05 below the new figure
+        List<double> afterRiseSteps = CollectCueSteps(400);
+        bool afterRiseOk = afterRiseSteps.Count == 5 && AllUnitSteps(afterRiseSteps) &&
+                           Math.Abs(DrawnBalance - 37.95) < 1e-6;
+        ok = ok && riseApplies && afterRiseOk;
+        Console.WriteLine("  no-bowl rise: appliesNow=" + riseApplies +
+                          "  thenReal-0.05=" + (afterRiseOk ? "5x0.01" : "FAIL(" + afterRiseSteps.Count + ")"));
+        Console.WriteLine("  plan% : labels=" + (labelOk ? "ok" : "FAIL(" + lbl0 + " | " + lbl2 + ")") +
+                          "  demo-0.05=" + (demoOk ? "5x0.01" : "FAIL(" + demoSteps.Count + ")") +
+                          "  snapRestore=" + snapRestores +
+                          "  testOne=" + (oneOk ? "1x0.01" : "FAIL(" + oneSteps.Count + ", after=" +
+                                        oneAfter.ToString("0.00", CultureInfo.InvariantCulture) + ", floater=" + oneFloater +
+                                        ", step0=" + (oneSteps.Count > 0 ? oneSteps[0].ToString("0.####", CultureInfo.InvariantCulture) : "-") + ")") +
+                          "  real-0.05=" + (realOk ? "5x0.01" : "FAIL(" + realSteps.Count + ")") +
+                          "  demo-0.5=" + (bigOk ? "50x0.01" : "FAIL(" + bigSteps.Count + ")") +
+                          "  snapCancels=" + cancelOk);
+
+        // --- Extra Usage CNY mode (empty suffix) ---
+        _panelSuffix = "";
+        ResetDemoForTest();
+        ApplyBalancePublic(30.00, true);
+        RefreshMenuChecks();
+        string lblCny = _demoItem.DropDownItems[0].Text;
+        bool cnyLabelOk = lblCny == "-0.05  (5 \u6B21)";
+        ((ToolStripMenuItem)_demoItem.DropDownItems[0]).PerformClick();
+        List<double> cnySteps = CollectCueSteps(400);
+        double cnyAfter = DrawnBalance;
+        bool cnyOk = cnyLabelOk && cnySteps.Count == 5 && AllUnitSteps(cnySteps) &&
+                     Math.Abs(cnyAfter - 29.95) < 1e-6;
+        _panelSuffix = "%";
+        ResetDemoForTest();
+        ApplyBalancePublic(55.12, true);
+
+        ok = ok && cnyOk;
+        Console.WriteLine("  extra : label=" + (cnyLabelOk ? "ok" : "FAIL(" + lblCny + ")") +
+                          "  demo-0.05=" + (cnyOk ? "30.00->29.95 in 5x0.01" : "FAIL(steps=" + cnySteps.Count +
+                          " after=" + cnyAfter.ToString("0.00", CultureInfo.InvariantCulture) + ")"));
+        Console.WriteLine("  verdict: " + (ok
+            ? "OK - every cue is 0.01 in both modes; menu labels, test-one, tray burst and real charges agree"
+            : "FAIL - see lines above"));
+        ResetDemoForTest();
+    }
+
     // ---- no pulling while charging (offline) -------------------------------------
     // User rules under test:
     //   1. while a deduction is running, the bowl is NOT pulled in
@@ -9649,6 +9885,12 @@ public sealed class DshPet : Form {
     //   3. a charge that lands during the pull waits until the bowl has been eaten
     //   4. feeding BY HAND during a charge keeps the grimace; the hearts still play
     public void RunChargeWaitTest() {
+        if (!KimiHasRiceArt()) {
+            Console.WriteLine("no pulling while charging (offline)");
+            Console.WriteLine("  SKIP - no rice bowl prop in this port (rice.png absent by design)");
+            NoteBowlSkip();
+            return;
+        }
         GoOffline();
         _noNetwork = true;
         Console.WriteLine("no pulling while charging (offline)");
@@ -10258,6 +10500,11 @@ public sealed class DshPet : Form {
         _soundItem.DropDown.Close();
         _sizeItem.ShowDropDown();
     }
+    public void OpenThemeMenu() {
+        _menu.Close();
+        _menu.Show(MenuOrigin());
+        _themeItem.ShowDropDown();
+    }
     // "test top-up" submenu, where the manual fire-control-radar entry lives.
     public void OpenTestTopMenu() {
         if (_themeItem != null && _themeItem.DropDown != null) _themeItem.DropDown.Close();
@@ -10311,6 +10558,7 @@ public sealed class DshPet : Form {
         ToolStripDropDown[] drops = new ToolStripDropDown[] {
             _soundItem != null ? _soundItem.DropDown : null,
             _sizeItem != null ? _sizeItem.DropDown : null,
+            _themeItem != null ? _themeItem.DropDown : null,
             _testTopItem != null ? _testTopItem.DropDown : null
         };
         foreach (ToolStripDropDown d in drops) {
@@ -10346,7 +10594,7 @@ public sealed class DshPet : Form {
             sb.Append(SizeNames[i]).Append("=").Append(_w).Append("x").Append(_h);
             sb.Append(" ");
         }
-        SetPixelSize(454);                 // back to the default (big cup)
+        SetPixelSize(454);                 // back to the default preset
         sb.Append("custom(700)= ");
         SetPixelSize(700);
         sb.Append(_w).Append("x").Append(_h);
@@ -10588,7 +10836,7 @@ public sealed class DshPet : Form {
     public void PrimeBowlForLiveDrag(bool lockNow) {
         NoSaveForTest();
         ResetDemoForTest();
-        // The biggest cup makes the biggest bowl, which is far easier for an outside
+        // The largest preset makes the biggest bowl, which is far easier for an outside
         // script to find by pixel colour (and does not touch state.ini: NoSaveForTest
         // is already in force).
         SetPixelSize(624);
@@ -10922,8 +11170,8 @@ public sealed class DshPet : Form {
         float half = (float)(RingBadge.DiaOut / 2.0);
         RectangleF badgeBox = new RectangleF((float)(BadgeCx - half), (float)(BadgeCy - half),
                                               2f * half, 2f * half);
-        double[] qxT = new double[] { 382, 707, 719, 394 };   // tablet quad, sprite px
-        double[] qyT = new double[] { 663, 643, 841, 860 };
+        double[] qxT = PanelQuadX;   // tablet quad, sprite px
+        double[] qyT = PanelQuadY;
         float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
         for (int i = 0; i < 4; i++) {
             minX = (float)Math.Min(minX, qxT[i]); maxX = (float)Math.Max(maxX, qxT[i]);
@@ -10949,103 +11197,114 @@ public sealed class DshPet : Form {
                           (passM ? "OK" : "FAIL"));
         ok = ok && passM;
 
-        // Readability: every number in the badge must be drawn at least as large
-        // as the tablet's own percentage. That was the whole point of the 240 px
-        // ring, so it is asserted against the measured tablet size, not a guess.
-        double tabletPx = _ringFontPx;
-        RingBadgeGeom gA = RingBadge.Measure(new RingBadgeData(63, 81, double.NaN, double.NaN, false, tabletPx));
-        // Every label slot that is still drawn must sit inside the bitmap, or
-        // the readout is clipped. (The weekly slots are gone with their ring.)
-        bool slotsIn = RingBadge.L5hY > RingBadge.BoundsT && RingBadge.L5hY < RingBadge.BoundsB &&
-                       RingBadge.T5hY > RingBadge.BoundsT && RingBadge.T5hY < RingBadge.BoundsB &&
-                       RingBadge.T5hX > RingBadge.BoundsL && RingBadge.T5hX < RingBadge.BoundsR;
-        bool passSize = gA.FontPct + 0.01f >= (float)tabletPx && slotsIn;
-        Console.WriteLine("  text size: tablet " + tabletPx.ToString("0.0", CultureInfo.InvariantCulture) +
-                          "px  badge " + gA.FontPct.ToString("0.0", CultureInfo.InvariantCulture) +
-                          "px  tag " + gA.FontTag.ToString("0.0", CultureInfo.InvariantCulture) +
-                          "px  bitmap " + gA.BitmapW + "x" + gA.BitmapH +
-                          "  slots inside -> " + (passSize ? "OK" : "FAIL"));
+        // Single centred readout on opaque white disc; readout must equal USED %.
+        RingBadgeGeom gA = RingBadge.Measure(new RingBadgeData(63, 81, double.NaN, double.NaN, false));
+        bool slotsIn = Math.Abs(RingBadge.L5hX - RingBadge.Cx) < 0.01f &&
+                       Math.Abs(RingBadge.L5hY - RingBadge.Cy) < 0.01f &&
+                       RingBadge.L5hY > RingBadge.BoundsT && RingBadge.L5hY < RingBadge.BoundsB;
+        bool passUsed = Math.Abs(gA.Frac5h - 0.37) < 0.001 && gA.Big == "37%";
+        bool passSize = passUsed && slotsIn && gA.Tag.Length == 0 && gA.FontPct >= 83.9f && gA.FontPct <= 84.1f;
+        Console.WriteLine("  text size: white disc font " + gA.FontPct.ToString("0.0", CultureInfo.InvariantCulture) +
+                          "px  no 5h tag  remaining 63% -> used " + gA.Big +
+                          "  frac " + gA.Frac5h.ToString("0.00", CultureInfo.InvariantCulture) +
+                          " -> " + (passSize ? "OK" : "FAIL"));
         ok = ok && passSize;
 
-        // The enlarged tag must not touch the ring, and the plate must hug the
-        // 5h ring exactly (no leftover black rim from the removed weekly ring).
-        // Measured, not assumed: the glyph boxes come from the same font Paint()
-        // uses.
         bool passGap = true;
-        using (Bitmap probe = new Bitmap(8, 8, PixelFormat.Format32bppArgb))
-        using (Graphics gm2 = Graphics.FromImage(probe)) {
-            using (Font ft = new Font("Arial", gA.FontTag, FontStyle.Bold, GraphicsUnit.Pixel)) {
-                SizeF s5 = gm2.MeasureString(gA.Tag, ft);
-                // farthest corner of the 5h tag from the badge centre
-                float dx = Math.Max(Math.Abs((RingBadge.T5hX - s5.Width / 2) - RingBadge.Cx),
-                                    Math.Abs((RingBadge.T5hX + s5.Width / 2) - RingBadge.Cx));
-                float dy = Math.Max(Math.Abs((RingBadge.T5hY - s5.Height / 2) - RingBadge.Cy),
-                                    Math.Abs((RingBadge.T5hY + s5.Height / 2) - RingBadge.Cy));
-                float far5 = (float)Math.Sqrt(dx * dx + dy * dy);
-                float ringIn = gA.RIn - gA.WIn / 2f;          // inner edge of the ring
-                bool gap5 = far5 <= ringIn - 8f;
+        using (Font fp = new Font("Arial", gA.FontPct, FontStyle.Bold, GraphicsUnit.Pixel)) {
+            float bandInner = gA.RIn - RingBadge.BandW / 2f;
+            float whiteR = RingBadge.CenterDiscR;
+            float innerGap = bandInner - whiteR;
+            float tickInner = gA.RIn - gA.WIn / 2f - 4.5f;
+            SizeF ink = RingBadge.MeasureInk(gA.Big, fp);
+            bool whiteFit = innerGap >= 2f && innerGap <= 5f && tickInner > whiteR + 4f &&
+                            ink.Width <= whiteR * 2f - 20f;
 
-                float plateR = gA.DiaOut / 2f;
-                float ringOut = gA.RIn + gA.WIn / 2f;         // outer edge of the ring
-                bool plateFit = plateR <= ringOut + 0.5f && plateR >= ringOut - 0.5f;
-                float rimOut = RingBadge.RimR + RingBadge.RimW / 2f;   // outermost pixel of the thin rim
-                bool rimFits = rimOut > ringOut &&
-                               RingBadge.BoundsL <= RingBadge.Cx - rimOut && RingBadge.BoundsR >= RingBadge.Cx + rimOut &&
-                               RingBadge.BoundsT <= RingBadge.Cy - rimOut && RingBadge.BoundsB >= RingBadge.Cy + rimOut;
-                bool bitmapFits = gA.BitmapW >= gA.DiaOut && gA.BitmapH >= gA.DiaOut && rimFits &&
-                                  RingBadge.BoundsL <= RingBadge.Cx - plateR &&
-                                  RingBadge.BoundsT <= RingBadge.Cy - plateR &&
-                                  RingBadge.BoundsR >= RingBadge.Cx + plateR &&
-                                  RingBadge.BoundsB >= RingBadge.Cy + plateR;
+            RingBadgeGeom gLong = RingBadge.Measure(new RingBadgeData(double.NaN, double.NaN, 5999, double.NaN, false));
+            using (Font fl = new Font("Arial", gLong.FontPct, FontStyle.Bold, GraphicsUnit.Pixel)) {
+                SizeF longInk = RingBadge.MeasureInk(gLong.Big, fl);
+                whiteFit = whiteFit && gLong.Big == "99:59" && gLong.FontPct < 84f &&
+                           longInk.Width <= whiteR * 2f - 20f;
 
-                passGap = gap5 && plateFit && bitmapFits;
-                Console.WriteLine("  tag gap  : 5h far " + far5.ToString("0") +
-                                  " vs ring inner " + ringIn.ToString("0") + " (need 8 clear)" +
-                                  "  |  plate " + plateR.ToString("0.0") +
-                                  " vs ring outer " + ringOut.ToString("0.0") +
-                                  "  rim " + rimOut.ToString("0.0") + " in bounds " + rimFits +
-                                  "  bitmap " + gA.BitmapW + "x" + gA.BitmapH + " -> " +
-                                  (passGap ? "OK" : "FAIL"));
+                float bandOuter = gA.RIn + RingBadge.BandW / 2f;
+                float trackOuter = gA.RIn + gA.WIn / 2f, trackInner = gA.RIn - gA.WIn / 2f;
+                float marginOut = bandOuter - trackOuter, marginIn = trackInner - bandInner;
+                bool bandFit = marginOut >= 6f && marginOut <= 10f && marginIn >= 6f && marginIn <= 10f;
+                bool rimsFit = RingBadge.RimR > trackOuter && RingBadge.RimR < bandOuter &&
+                               RingBadge.InnerRimR > bandInner && RingBadge.InnerRimR < trackInner;
+                bool boundsFit = RingBadge.BoundsL <= RingBadge.Cx - gA.DiaOut / 2f &&
+                                 RingBadge.BoundsR >= RingBadge.Cx + gA.DiaOut / 2f &&
+                                 RingBadge.BoundsT <= RingBadge.Cy - gA.DiaOut / 2f &&
+                                 RingBadge.BoundsB >= RingBadge.Cy + gA.DiaOut / 2f;
+                bool bitmapFits = boundsFit && gA.BitmapW >= gA.DiaOut && gA.BitmapH >= gA.DiaOut;
+
+                passGap = whiteFit && bandFit && rimsFit && bitmapFits;
+                Console.WriteLine("  band fit : white disc r " + whiteR.ToString("0") +
+                                  " (gap to band " + innerGap.ToString("0") + ", tick clear " + (tickInner - whiteR).ToString("0.0") + ")" +
+                                  "  readout ink w " + ink.Width.ToString("0") +
+                                  "  longest countdown " + gLong.Big + " -> font " + gLong.FontPct.ToString("0.0") +
+                                  " ink w " + longInk.Width.ToString("0") + " in white dia " + (whiteR * 2f).ToString("0") +
+                                  " -> " + (passGap ? "OK" : "FAIL"));
             }
         }
         ok = ok && passGap;
 
-        // Time ticks. Ring: remaining-time fraction of the 300-minute window,
-        // on the same scale as the remaining arc. Month: remaining fraction of
-        // the monthly window, end = expireTime, start = one month before.
-        RingBadgeGeom gt1 = RingBadge.Measure(new RingBadgeData(93, double.NaN, 210, double.NaN, false, tabletPx));
-        RingBadgeGeom gt2 = RingBadge.Measure(new RingBadgeData(double.NaN, double.NaN, 180, double.NaN, false, tabletPx));
-        RingBadgeGeom gt3 = RingBadge.Measure(new RingBadgeData(93, double.NaN, double.NaN, double.NaN, false, tabletPx));
-        bool passTick = Math.Abs(gt1.Frac5hTime - 0.70) < 0.001 &&
-                        Math.Abs(gt2.Frac5hTime - 0.60) < 0.001 && gt3.Frac5hTime < 0.0;
+        // Both ring and month bar now use USED quota + ELAPSED time.
+        RingBadgeGeom gt1 = RingBadge.Measure(new RingBadgeData(93, double.NaN, 210, double.NaN, false));
+        RingBadgeGeom gt2 = RingBadge.Measure(new RingBadgeData(double.NaN, double.NaN, 180, double.NaN, false));
+        RingBadgeGeom gt3 = RingBadge.Measure(new RingBadgeData(93, double.NaN, double.NaN, double.NaN, false));
+        bool passTick = Math.Abs(gt1.Frac5hTime - 0.30) < 0.001 &&
+                        Math.Abs(gt2.Frac5hTime - 0.40) < 0.001 && gt3.Frac5hTime < 0.0 &&
+                        gt1.Big == "7%" && gt2.Big == "3:00";
         double mEnd = new DateTimeOffset(2026, 12, 29, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
         double mNow = new DateTimeOffset(2026, 12, 23, 14, 17, 0, TimeSpan.Zero).ToUnixTimeSeconds();
         double mFrac = MonthRemainFracAt(mEnd, mNow);
+        double mElapsed = MonthElapsedFracAt(mEnd, mNow);
         bool passMonth = Math.Abs(mFrac - 466980.0 / 2592000.0) < 0.001 &&
-                         MonthRemainFracAt(double.NaN, mNow) < 0.0;
+                         Math.Abs(mElapsed - (1.0 - 466980.0 / 2592000.0)) < 0.001 &&
+                         MonthRemainFracAt(double.NaN, mNow) < 0.0 &&
+                         MonthElapsedFracAt(double.NaN, mNow) < 0.0;
         Console.WriteLine("  time tick: ring 210/300 -> " + gt1.Frac5hTime.ToString("0.00", CultureInfo.InvariantCulture) +
                           "  cd 180/300 -> " + gt2.Frac5hTime.ToString("0.00", CultureInfo.InvariantCulture) +
                           "  unknown -> " + gt3.Frac5hTime.ToString("0.00", CultureInfo.InvariantCulture) +
-                          "  |  month expire 12-29 @ 12-23 14:17Z -> " + mFrac.ToString("0.000", CultureInfo.InvariantCulture) +
+                          "  |  month remaining " + mFrac.ToString("0.000", CultureInfo.InvariantCulture) +
+                          " elapsed " + mElapsed.ToString("0.000", CultureInfo.InvariantCulture) +
                           " -> " + ((passTick && passMonth) ? "OK" : "FAIL"));
         ok = ok && passTick && passMonth;
 
-        // The tablet bar must fall in the lower part of the panel, not off it.
         int bpw, bph;
         PanelSize(out bpw, out bph);
-        float barTop = bph * 0.895f, barH = bph * 0.044f;
-        float tickTop = barTop + barH / 2f - barH * 1.15f;
-        bool barIn = barTop > bph * 0.80f && barTop + barH < bph && tickTop > bph * 0.80f;
+        float barTop, barH, tickTop;
+        using (Bitmap probe = new Bitmap(8, 8, PixelFormat.Format32bppArgb))
+        using (Graphics g = Graphics.FromImage(probe)) {
+            PlanPairMetrics pm = MeasurePlanPair(g, bpw, bph, 44.88);
+            barH = pm.BarH;
+            barTop = pm.BarCy - barH / 2f;
+            tickTop = pm.BarCy - pm.BarH * 2.35f / 2f;
+        }
+        double slope = (PanelQuadY[1] - PanelQuadY[0]) / (PanelQuadX[1] - PanelQuadX[0]);
+        double angle = Math.Atan(slope) * 180.0 / Math.PI;
+        bool barIn = barTop > bph * 0.60f && barTop + barH < bph * 0.85f &&
+                     tickTop > bph * 0.55f && Math.Abs(angle - (-6.4)) < 0.15;
         Console.WriteLine("  month bar: panel " + bpw + "x" + bph + "  y " + barTop.ToString("0") + ".." +
                           (barTop + barH).ToString("0") + "  tick from y " + tickTop.ToString("0") +
+                          "  quad angle " + angle.ToString("0.00", CultureInfo.InvariantCulture) +
+                          " deg (used 55.12% < elapsed 84% is healthy)" +
                           " -> " + (barIn ? "OK" : "FAIL"));
         ok = ok && barIn;
+        try {
+            using (Bitmap pair = BuildPlanPairPanel(bpw, bph, 44.88, 0.84))
+                if (pair.Width != bpw || pair.Height != bph) ok = false;
+        } catch (Exception ex) {
+            Console.WriteLine("  pair render EXCEPTION " + ex.Message + " -> FAIL");
+            ok = false;
+        }
 
         // Render smoke: every mode must produce a bitmap holding the ring.
         try {
-            using (Bitmap pct = RingBadge.Render(new RingBadgeData(63, 81, double.NaN, double.NaN, false, tabletPx)))
-            using (Bitmap cd  = RingBadge.Render(new RingBadgeData(double.NaN, double.NaN, 221, 3180, false, tabletPx)))
-            using (Bitmap off = RingBadge.Render(new RingBadgeData(double.NaN, double.NaN, double.NaN, double.NaN, false, tabletPx))) {
+            using (Bitmap pct = RingBadge.Render(new RingBadgeData(63, 81, double.NaN, double.NaN, false)))
+            using (Bitmap cd  = RingBadge.Render(new RingBadgeData(double.NaN, double.NaN, 221, 3180, false)))
+            using (Bitmap off = RingBadge.Render(new RingBadgeData(double.NaN, double.NaN, double.NaN, double.NaN, false))) {
                 bool passR = pct != null && cd != null && off != null &&
                              pct.Width >= 282 && pct.Height >= 282 && off.Height >= 282;
                 Console.WriteLine("  render   : pct " + pct.Width + "x" + pct.Height +

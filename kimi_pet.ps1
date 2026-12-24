@@ -13,7 +13,7 @@
 #    choreography and accounting model) is ported from VKmich16/VK-1 Windows v3
 #    (https://github.com/VKmich16/VK-1, MIT), itself the DSH (DeepSeek) balance pet.
 #    Its rice-bowl / iron-pot / radar props are intentionally absent in this port.
-#    The data layer (Kimi desktop login state + membership quota API), display
+#    The data layer (Kimi Code OAuth /usages first, desktop login state fallback), display
 #    rules and Kimi expressions belong to this repository; see LICENSE.
 #
 #  Windows PowerShell 5.1 + WinForms. No external packages, no admin rights.
@@ -1041,7 +1041,7 @@ public sealed class DshPet : Form {
     const string S_HELPP   = "\u8981\u6F14\u793A\u6263\u591A\u5C11\u94B1\uFF08\u5143\uFF09";
     const string S_SIZET   = "\u5C3A\u5BF8";
     const string S_SIZEP   = "\u5BBD\u9AD8\uFF08\u5398\u7C73\uFF09";
-    const string S_NOKEY   = "\u6253\u5F00 Kimi \u684C\u9762\u7248";   // open the desktop app
+    const string S_NOKEY   = "\u767B\u5F55 Kimi \u8D26\u53F7";         // sign in to a Kimi account
     const string S_LOADING = "\u8FDE\u63A5\u4E2D...";
     const string S_KEYT    = "API Key";
     const string S_KEYP    = "\u7C98\u8D34 DeepSeek API Key\uFF08\u7559\u7A7A\u5219\u4E0D\u4FEE\u6539\uFF09";
@@ -1173,6 +1173,12 @@ public sealed class DshPet : Form {
     bool _moodChanged;                               // forces one widget repaint
     string _selfToken = null;                        // access_token we minted ourselves
     long _selfTokenExp = 0;                          // ...and when it dies (unix seconds)
+    readonly object _kcOAuthSync = new object();     // serialises OAuth self-refresh inside this pet
+    string _kcSelfAt = null;                         // self-refreshed Kimi Code access token
+    double _kcSelfExp = 0;                           // its expires_at (unix seconds)
+    int _kcFailUntilTick = 0;                        // short cooldown after a rejected OAuth refresh
+    string _kcCredNote = "";                         // token-free reason for last OAuth read outcome
+    string _dataSource = "none";                     // last monthly source: kimi-code-oauth / kimi-code-key / desktop
     string _panelLabel = "month";                    // panel caption
     string _panelSym = "";                           // drawn before the number
     string _panelSuffix = "%";                        // drawn after the number
@@ -1734,7 +1740,7 @@ public sealed class DshPet : Form {
         _token   = Get("DSHPET_TOKEN", "");
         _isAccount = Get("DSHPET_AUTH", "") == "account";
         _apiUrl  = Get("DSHPET_API", "https://api.deepseek.com/user/balance");
-        Log("credentials: Kimi desktop app login state (leveldb), endpoint=" + KimiStatsUrl);
+        Log("credentials: Kimi Code OAuth (/usages) first, Kimi desktop (leveldb) fallback; usages=" + KimiUsagesUrl);
         // Optional Kimi Code API key: without it the 5h/weekly ring badge runs
         // in countdown mode (the stats payload already carries both reset
         // times); with it the ring shows true percentages from the usages
@@ -5403,6 +5409,22 @@ public sealed class DshPet : Form {
     // is an opaque black surface in the artwork, so the text is drawn light.
     // The panel size comes from the tablet's quad, so it cannot grow: a longer
     // number has to be drawn smaller instead (see FitDigitsSize).
+    float LabelSizeFor(Graphics g, float W, float H, string text) {
+        float maxW = W * 0.84f;
+        float size = H * 0.19f;
+        using (StringFormat gtf = (StringFormat)StringFormat.GenericTypographic.Clone()) {
+            gtf.FormatFlags |= StringFormatFlags.NoWrap;
+            while (size > 22f) {
+                using (Font f = new Font("Microsoft YaHei UI", size, FontStyle.Bold, GraphicsUnit.Pixel)) {
+                    SizeF s = g.MeasureString(text ?? "", f, new SizeF(10000, 10000), gtf);
+                    if (s.Width <= maxW) return size;
+                }
+                size -= 1f;
+            }
+            return 22f;
+        }
+    }
+
     void PanelSize(out int pw, out int ph) {
         float lw = (float)Math.Sqrt(Math.Pow(_fx[1] - _fx[0], 2) + Math.Pow(_fy[1] - _fy[0], 2));
         float lh = (float)Math.Sqrt(Math.Pow(_fx[3] - _fx[0], 2) + Math.Pow(_fy[3] - _fy[0], 2));
@@ -5472,6 +5494,7 @@ public sealed class DshPet : Form {
                     : (!double.IsNaN(_ring5hResetAt) || !double.IsNaN(_ring7dResetAt) ? "countdown" : "offline");
         Console.WriteLine("ring badge: mode=" + mode +
                           "  key=" + (RingSource() == "none" ? "absent (countdown fallback)" : RingSource()) +
+                          "  lastMonthlySrc=" + _dataSource +
                           "  usages=" + (double.IsNaN(_ringKeyAt)
                               ? "never"
                               : Math.Max(0, now - _ringKeyAt).ToString("0", CultureInfo.InvariantCulture) + "s ago"));
@@ -5515,6 +5538,21 @@ public sealed class DshPet : Form {
                 Console.WriteLine("  single-value fallback: currency sign " + (ph * 0.27f).ToString("0") +
                                   "px (width " + sc.Width.ToString("0") + "px)  suffix width " +
                                   ssuf.Width.ToString("0") + "px");
+                using (StringFormat gtf = (StringFormat)StringFormat.GenericTypographic.Clone()) {
+                    gtf.FormatFlags |= StringFormatFlags.NoWrap;
+                    string[] lblTests = new string[] { S_NOKEY, "\u989D\u5916\u989D\u5EA6" };
+                    foreach (string lt in lblTests) {
+                        float ls = LabelSizeFor(g, pw, ph, lt);
+                        using (Font lf = new Font("Microsoft YaHei UI", ls, FontStyle.Bold, GraphicsUnit.Pixel)) {
+                            SizeF lw = g.MeasureString(lt, lf, new SizeF(10000, 10000), gtf);
+                            bool lFit = lw.Width <= pw * 0.84f + 0.5f;
+                            if (!lFit) over++;
+                            Console.WriteLine("  label '" + lt + "' font=" + ls.ToString("0.0") +
+                                              "px width=" + lw.Width.ToString("0") + "px (max " + (pw * 0.84f).ToString("0") + ") " +
+                                              (lFit ? "fits" : "OVERFLOW"));
+                        }
+                    }
+                }
                 for (int i = 0; i < tests.Length; i++) {
                     float size = DigitSizeFor(g, pw, ph, tests[i], sc.Width, ssuf.Width);
                     SizeF sd;
@@ -5715,15 +5753,20 @@ public sealed class DshPet : Form {
                 sf.Alignment = StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
 
-                // Single-value fallback caption (extra CNY or offline). Plan percentage
-                // mode uses BuildPlanPairPanel instead.
-                float fLabel = H * 0.28f;
+                // Single-value fallback caption (extra CNY or offline). Fits inside
+                // 0.84W and sits high on the screen so it never crosses the artwork's
+                // red K emblem in the centre of the tablet.
+                float fLabel = LabelSizeFor(g, W, H, _panelLabel);
                 using (Font f = new Font("Microsoft YaHei UI", fLabel, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Brush shadow = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
                 using (Brush b = new SolidBrush(Color.FromArgb(235, 158, 182, 224))) {
-                    RectangleF lr = new RectangleF(0, H * 0.02f, W, fLabel * 1.5f);
-                    g.DrawString(_panelLabel, f, shadow, new RectangleF(lr.X + 1.5f, lr.Y + 1.5f, lr.Width, lr.Height), sf);
-                    g.DrawString(_panelLabel, f, b, lr, sf);
+                    using (StringFormat lsf = new StringFormat(StringFormatFlags.NoWrap | StringFormatFlags.NoClip)) {
+                        lsf.Alignment = StringAlignment.Center;
+                        lsf.LineAlignment = StringAlignment.Center;
+                        RectangleF lr = new RectangleF(0, -H * 0.01f, W, H * 0.22f);
+                        g.DrawString(_panelLabel, f, shadow, new RectangleF(lr.X + 1.2f, lr.Y + 1.2f, lr.Width, lr.Height), lsf);
+                        g.DrawString(_panelLabel, f, b, lr, lsf);
+                    }
                 }
 
                 // Third line (the 5-minute countdown) used to be drawn here. The
@@ -5967,15 +6010,15 @@ public sealed class DshPet : Form {
         }
     }
 
-    // Fetches the 5h / weekly usage windows, at most once a minute and only
-    // when a Kimi Code API key is configured: the desktop login token is
-    // rejected by this endpoint (probed live: HTTP 401). Without a key the
-    // badge runs on the reset times the stats call already produced.
+    // Fetches the 5h / weekly usage windows, at most once a minute, for the
+    // desktop-fallback path (the Kimi Code primary path already fills the ring
+    // from its own monthly /usages call). Uses Kimi Code OAuth (self-refreshing)
+    // or a configured API key; desktop login tokens get HTTP 401 here.
     // Kimi Code's own OAuth credentials: ~/.kimi-code/credentials/kimi-code.json.
-    // Its access token works for the usages endpoint (5h / week) but NOT for the
-    // membership stats call - probed live: HTTP 401, "signing method ES256 is
-    // invalid" - so the ring prefers it and the monthly figure still comes from
-    // the desktop session (which self-refreshes when that app is closed).
+    // Its access token works for /coding/v1/usages, which carries BOTH the 5h window
+    // and limit_month_total (the plan-wide monthly ratio) plus booster_wallet - so
+    // it now drives the whole widget when present, with desktop leveldb as fallback.
+    // The same OAuth token gets HTTP 401 on GetSubscriptionStats (ES256 signing).
     string KimiCodeCredsPath {
         get {
             return Get("DSHPET_KIMI_CODE_CREDS", Path.Combine(
@@ -6005,7 +6048,7 @@ public sealed class DshPet : Form {
 
     void UpdateRingData() {
         if (_noNetwork) return;
-        string oauth = ReadKimiCodeCredToken();
+        string oauth = ReadKimiCodeOAuthToken(true);
         string ringCred = oauth != null ? oauth : _kimiCodeKey;
         if (string.IsNullOrEmpty(ringCred)) return;
         int now = Environment.TickCount;
@@ -6018,7 +6061,7 @@ public sealed class DshPet : Form {
             string body = FetchUsages(ringCred);
             double p5, p7, at5, at7;
             if (!ParseUsages(body, out p5, out p7, out at5, out at7)) {
-                Log("ring usages: no windows in payload (" + Trunc(body) + ")");
+                Log("ring usages: no windows in payload (bytes=" + body.Length + ")");
                 return;
             }
             lock (_hits) {
@@ -6435,6 +6478,19 @@ public sealed class DshPet : Form {
         }
     }
 
+    static string KimiCodeOAuthTokenUrl {
+        get {
+            string explicitUrl = Get("DSHPET_KIMI_OAUTH_URL", "");
+            if (!string.IsNullOrEmpty(explicitUrl)) return explicitUrl;
+            string host = Get("KIMI_CODE_OAUTH_HOST", Get("KIMI_OAUTH_HOST", "https://auth.kimi.com"));
+            return host.TrimEnd('/') + "/api/oauth/token";
+        }
+    }
+
+    static string KimiCodeOAuthClientId {
+        get { return Get("DSHPET_KIMI_OAUTH_CLIENT", "17e5f671-d194-4dfb-9706-5516cb48c098"); }
+    }
+
     static byte[] ReadShared(string path) {
         using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read,
                                               FileShare.ReadWrite | FileShare.Delete)) {
@@ -6762,6 +6818,156 @@ public sealed class DshPet : Form {
         return body;
     }
 
+    static string ReadTextShared(string path) {
+        try { return Encoding.UTF8.GetString(ReadShared(path)); }
+        catch { return null; }
+    }
+
+    static string JsonEsc(string s) {
+        if (s == null) return "";
+        return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+    }
+
+    bool OAuthRefreshHttp(string rt, out string atNew, out string rtNew, out double expNew,
+                          out long expiresIn, out int status) {
+        atNew = null; rtNew = null; expNew = 0; expiresIn = 0; status = 0;
+        string body = "client_id=" + Uri.EscapeDataString(KimiCodeOAuthClientId) +
+                      "&grant_type=refresh_token&refresh_token=" + Uri.EscapeDataString(rt);
+        HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, KimiCodeOAuthTokenUrl);
+        req.Headers.TryAddWithoutValidation("Accept", "application/json");
+        req.Headers.TryAddWithoutValidation("User-Agent", "kimi-code-probe/1.0");
+        req.Headers.TryAddWithoutValidation("X-Msh-Platform", "Windows");
+        req.Headers.TryAddWithoutValidation("X-Msh-Version", "1.0.0");
+        try {
+            string devFile = Path.GetFullPath(Path.Combine(KimiCodeCredsPath, "..", "..", "device_id"));
+            if (File.Exists(devFile)) {
+                string did = File.ReadAllText(devFile, Encoding.UTF8).Trim();
+                if (did.Length > 0) req.Headers.TryAddWithoutValidation("X-Msh-Device-Id", did);
+            }
+        } catch { }
+        StringContent content = new StringContent(body, Encoding.UTF8, "application/x-www-form-urlencoded");
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/x-www-form-urlencoded");
+        req.Content = content;
+        HttpResponseMessage resp = Http.SendAsync(req).GetAwaiter().GetResult();
+        string txt = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        status = (int)resp.StatusCode;
+        if (!resp.IsSuccessStatusCode) return false;
+        atNew = JsonStringAfter(txt, "\"access_token\"", 0);
+        rtNew = JsonStringAfter(txt, "\"refresh_token\"", 0);
+        expiresIn = (long)JsonNumberAfter(txt, "\"expires_in\"", 0);
+        if (string.IsNullOrEmpty(atNew)) return false;
+        expNew = NowUnix() + (expiresIn > 0 ? expiresIn : 900);
+        return true;
+    }
+
+    // Writes the rotated pair back to kimi-code.json ONLY IF the file still holds the
+    // refresh_token we just consumed (if Kimi Code itself refreshed meanwhile, its newer
+    // pair wins and we leave the file untouched). Atomic temp+replace, UTF-8 no BOM.
+    bool PersistKimiCodeCreds(string path, string rtUsed, string atNew, string rtNew,
+                              double expNew, long expiresIn) {
+        string cur = ReadTextShared(path);
+        if (cur == null || JsonStringAfter(cur, "\"refresh_token\"", 0) != rtUsed) return false;
+        string scope = JsonStringAfter(cur, "\"scope\"", 0) ?? "kimi-code";
+        string ttype = JsonStringAfter(cur, "\"token_type\"", 0) ?? "Bearer";
+        string json = "{\"access_token\":\"" + JsonEsc(atNew) + "\",\"refresh_token\":\"" +
+                      JsonEsc(string.IsNullOrEmpty(rtNew) ? rtUsed : rtNew) +
+                      "\",\"expires_at\":" + ((long)expNew).ToString(CultureInfo.InvariantCulture) +
+                      ",\"scope\":\"" + JsonEsc(scope) + "\",\"token_type\":\"" + JsonEsc(ttype) +
+                      "\",\"expires_in\":" + (expiresIn > 0 ? expiresIn : 900).ToString(CultureInfo.InvariantCulture) + "}";
+        string tmp = path + ".pet-" + Guid.NewGuid().ToString("N") + ".tmp";
+        try {
+            File.WriteAllBytes(tmp, new UTF8Encoding(false).GetBytes(json));
+            if (JsonStringAfter(ReadTextShared(path), "\"refresh_token\"", 0) != rtUsed) return false;
+            try { File.Replace(tmp, path, null); }
+            catch { File.Copy(tmp, path, true); }
+            return true;
+        } catch (Exception ex) {
+            Log("kimi-code oauth creds persist failed: " + ex.GetType().Name);
+            return false;
+        } finally {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
+
+    // Fresh Kimi Code OAuth access_token. Prefers the file's unexpired token (Kimi Code
+    // itself refreshes well before expiry); when expired or <60s from expiry, exchanges
+    // refresh_token at /api/oauth/token and persists the rotated pair. Never logs tokens.
+    string ReadKimiCodeOAuthToken(bool forceRefresh) {
+        string p = KimiCodeCredsPath;
+        string raw = ReadTextShared(p);
+        if (raw == null) { _kcCredNote = "kimi-code creds file not found"; return null; }
+        double now = NowUnix();
+        string at = JsonStringAfter(raw, "\"access_token\"", 0);
+        string rt = JsonStringAfter(raw, "\"refresh_token\"", 0);
+        double exp = JsonNumberAfter(raw, "\"expires_at\"", 0);
+        if (!forceRefresh && !string.IsNullOrEmpty(at) && !double.IsNaN(exp) && exp > now + 60) {
+            _kcCredNote = "kimi-code file token";
+            return at;
+        }
+        if (string.IsNullOrEmpty(rt)) { _kcCredNote = "kimi-code token expired and no refresh_token"; return null; }
+        lock (_kcOAuthSync) {
+            now = NowUnix();
+            raw = ReadTextShared(p);
+            if (raw == null) return null;
+            at = JsonStringAfter(raw, "\"access_token\"", 0);
+            rt = JsonStringAfter(raw, "\"refresh_token\"", 0);
+            exp = JsonNumberAfter(raw, "\"expires_at\"", 0);
+            if (!forceRefresh && !string.IsNullOrEmpty(at) && !double.IsNaN(exp) && exp > now + 60) {
+                _kcCredNote = "kimi-code file token";
+                return at;
+            }
+            if (string.IsNullOrEmpty(rt)) { _kcCredNote = "kimi-code token expired and no refresh_token"; return null; }
+            if (!forceRefresh && _kcFailUntilTick != 0 &&
+                unchecked(Environment.TickCount - _kcFailUntilTick) < 0) {
+                if (_kcSelfAt != null && _kcSelfExp > now + 20) return _kcSelfAt;
+                _kcCredNote = "oauth refresh in failure cooldown";
+                return null;
+            }
+            string atNew, rtNew; double expNew; long expiresIn; int status;
+            if (!OAuthRefreshHttp(rt, out atNew, out rtNew, out expNew, out expiresIn, out status)) {
+                if (status == 400 || status == 401) {
+                    Thread.Sleep(400);
+                    string disk = ReadTextShared(p);
+                    if (disk != null) {
+                        string drt = JsonStringAfter(disk, "\"refresh_token\"", 0);
+                        string dat = JsonStringAfter(disk, "\"access_token\"", 0);
+                        double dexp = JsonNumberAfter(disk, "\"expires_at\"", 0);
+                        if (!string.IsNullOrEmpty(drt) && drt != rt && !string.IsNullOrEmpty(dat) &&
+                            !double.IsNaN(dexp) && dexp > now + 20) {
+                            _kcSelfAt = dat; _kcSelfExp = dexp;
+                            Log("kimi-code oauth: refresh raced, adopted newer file token");
+                            return dat;
+                        }
+                    }
+                }
+                _kcFailUntilTick = unchecked(Environment.TickCount + 45000);
+                _kcCredNote = "oauth refresh HTTP " + status;
+                Log("kimi-code oauth refresh failed: HTTP " + status);
+                return null;
+            }
+            _kcFailUntilTick = 0;
+            bool wrote = PersistKimiCodeCreds(p, rt, atNew, rtNew, expNew, expiresIn);
+            string finalAt = atNew;
+            if (!wrote) {
+                string diskNow = ReadTextShared(p);
+                if (diskNow != null) {
+                    string drt = JsonStringAfter(diskNow, "\"refresh_token\"", 0);
+                    string dat = JsonStringAfter(diskNow, "\"access_token\"", 0);
+                    double dexp = JsonNumberAfter(diskNow, "\"expires_at\"", 0);
+                    if (!string.IsNullOrEmpty(drt) && drt != rt && !string.IsNullOrEmpty(dat) &&
+                        !double.IsNaN(dexp) && dexp > now + 20) {
+                        finalAt = dat; expNew = dexp;
+                    }
+                }
+            }
+            _kcSelfAt = finalAt; _kcSelfExp = expNew;
+            _kcCredNote = "self-refreshed kimi-code token";
+            Log("kimi-code oauth self-refreshed: exp in " + (expNew - NowUnix()).ToString("0", CultureInfo.InvariantCulture) +
+                "s persisted=" + wrote);
+            return finalAt;
+        }
+    }
+
     // "2026-10-09T17:46:55.366835Z" (offsets tolerated) -> unix seconds, NaN on
     // anything else. DateTimeStyles.AdjustToUniversal keeps a naive string from
     // being read as local time, which would drift the countdown by the zone.
@@ -6804,7 +7010,8 @@ public sealed class DshPet : Form {
         p5 = double.NaN; p7 = double.NaN; at5 = double.NaN; at7 = double.NaN;
         if (string.IsNullOrEmpty(body)) return false;
         int b0 = 0;
-        if (body.IndexOf("\"usage\"") < 0 && body.IndexOf("\"limits\"") < 0) {
+        if (body.IndexOf("\"usage\"") < 0 && body.IndexOf("\"limits\"") < 0 &&
+            body.IndexOf("\"usages\"") < 0) {
             int d = body.IndexOf("\"data\"");
             if (d < 0) return false;                    // not a usages payload at all
             b0 = d;                                      // some hosts wrap it in data{}
@@ -6872,7 +7079,85 @@ public sealed class DshPet : Form {
                 }
             }
         }
+        // Newer plans also expose usages.limit_5h.used_ratio (used fraction) with a
+        // precise decimal and reset_time; prefer it over integer-rounded limits[].
+        string usObj = JsonObjectValue(body, body.IndexOf("\"usages\"", b0));
+        if (usObj != null) {
+            string l5 = JsonObjectValue(usObj, usObj.IndexOf("\"limit_5h\""));
+            if (l5 != null) {
+                double ur = JsonNumberAfter(l5, "\"used_ratio\"", 0);
+                if (!double.IsNaN(ur)) {
+                    double remPct = Math.Round((1.0 - ur) * 100.0, 1);
+                    if (remPct < 0) remPct = 0;
+                    if (remPct > 100) remPct = 100;
+                    p5 = remPct;
+                    double r5 = ParseIsoToUnix(JsonStringAfter(l5, "\"reset_time\"", 0));
+                    if (!double.IsNaN(r5)) at5 = r5;
+                }
+            }
+        }
         return !double.IsNaN(p5) || !double.IsNaN(p7);
+    }
+
+    // Like JsonObjectAt, but only when the value right after "<key>": is an object
+    // (never jumps ahead into a sibling object when the value is null or a string).
+    static string JsonObjectValue(string json, int keyIdx) {
+        if (json == null || keyIdx < 0) return null;
+        int c = json.IndexOf(':', keyIdx);
+        if (c < 0) return null;
+        int i = c + 1;
+        while (i < json.Length && (json[i] == ' ' || json[i] == '\r' || json[i] == '\n' || json[i] == '\t')) i++;
+        if (i >= json.Length || json[i] != '{') return null;
+        return JsonObjectAt(json, i);
+    }
+
+    // Kimi Code client rounds balance.amountLeft / 1e6 to whole cents.
+    static double CentsFromMicro(double micro) {
+        if (double.IsNaN(micro)) return double.NaN;
+        double c = micro / 1e6;
+        if (c > 0 && c < 1) return 1;
+        return Math.Round(c, MidpointRounding.AwayFromZero);
+    }
+
+    // Monthly plan window + extra-usage wallet from /coding/v1/usages:
+    //   usages.limit_month_total.{used_ratio, reset_time}  (NOT limit_month_code, which
+    //   is the Code-only sub-limit and differs from the plan-wide monthly ratio)
+    //   booster_wallet.balance.{type, amountLeft}          (amountLeft in 1e6-of-cent units)
+    // Wallet fields missing on a plan payload default to 0 CNY, matching the client's
+    // own balanceCents=0 rule when amountLeft is absent.
+    static bool ParseUsagesPlan(string body, out double usedRatio, out double extraCny, out double atMonth) {
+        usedRatio = double.NaN; extraCny = double.NaN; atMonth = double.NaN;
+        if (string.IsNullOrEmpty(body)) return false;
+        int ub = body.IndexOf("\"usages\"");
+        if (ub < 0) return false;
+        string us = JsonObjectValue(body, ub);
+        if (us == null) return false;
+        string mt = JsonObjectValue(us, us.IndexOf("\"limit_month_total\""));
+        if (mt == null) return false;
+        usedRatio = JsonNumberAfter(mt, "\"used_ratio\"", 0);
+        if (double.IsNaN(usedRatio)) return false;
+        atMonth = ParseIsoToUnix(JsonStringAfter(mt, "\"reset_time\"", 0));
+        extraCny = 0.0;
+        string bw = JsonObjectValue(body, body.IndexOf("\"booster_wallet\""));
+        if (bw != null) {
+            string bal = JsonObjectValue(bw, bw.IndexOf("\"balance\""));
+            if (bal != null) {
+                string btype = JsonStringAfter(bal, "\"type\"", 0);
+                if (btype == null || btype == "BOOSTER") {
+                    double amtLeft = JsonNumberAfter(bal, "\"amountLeft\"", 0);
+                    if (!double.IsNaN(amtLeft)) extraCny = CentsFromMicro(amtLeft) / 100.0;
+                    else {
+                        string cml = JsonObjectValue(bw, bw.IndexOf("\"combinedMoneyLeft\""));
+                        if (cml != null) {
+                            double pc = JsonNumberAfter(cml, "\"priceInCents\"", 0);
+                            if (!double.IsNaN(pc)) extraCny = pc / 100.0;
+                        }
+                    }
+                }
+            }
+        }
+        if (extraCny < 0) extraCny = 0;
+        return true;
     }
 
     // Turns the stats payload into the single number the widget prints, keeping the
@@ -6901,39 +7186,126 @@ public sealed class DshPet : Form {
         // tick; the window start is one calendar month before it.
         double atM = ParseIsoToUnix(JsonStringAfter(body, "\"expireTime\"", 0));
         if (!double.IsNaN(atM)) _planResetAt = atM;
-        double planRemain = double.IsNaN(used) ? double.NaN : Math.Max(0, (1 - used) * 100);
         double extraCny = double.IsNaN(leftCents) ? double.NaN : leftCents / 100.0;
+        if (!FormatPlanReading(used, extraCny, notice, "desktop", out value)) {
+            error = "plan exhausted and no Extra Usage wallet in payload";
+            return false;
+        }
+        return true;
+    }
 
+    // Shared display/rounding rules for BOTH data sources so the tablet never changes
+    // its meaning when falling back between Kimi Code and Kimi desktop.
+    bool FormatPlanReading(double used, double extraCny, string notice, string src, out double value) {
+        value = double.NaN;
+        double planRemain = double.IsNaN(used) ? double.NaN : Math.Max(0, (1 - used) * 100);
         if (!double.IsNaN(planRemain) && planRemain > 0.5) {
             value = Math.Round(planRemain, 2);
-            _panelLabel = "month";                          // caption from the template
+            _panelLabel = "month";
             _panelSym = "";
             _panelSuffix = "%";
         } else {
-            if (double.IsNaN(extraCny)) {
-                error = "plan exhausted and no Extra Usage wallet in payload";
-                return false;
-            }
+            if (double.IsNaN(extraCny)) return false;
             value = Math.Round(extraCny, 4);
-            _panelLabel = "\u989D\u5916\u989D\u5EA6";        // Extra Usage balance
+            _panelLabel = "\u989D\u5916\u989D\u5EA6";
             _panelSym = "\u00A5";
             _panelSuffix = "";
         }
+        _dataSource = src;
         Log("kimi ok: planUsed=" + (double.IsNaN(used) ? "?" : used.ToString("0.####", CultureInfo.InvariantCulture)) +
             " planRemain=" + (double.IsNaN(planRemain) ? "?" : planRemain.ToString("0.##", CultureInfo.InvariantCulture)) +
             " extraLeft=" + (double.IsNaN(extraCny) ? "?" : extraCny.ToString("0.00", CultureInfo.InvariantCulture)) +
-            " mode=" + (_panelSuffix.Length > 0 ? "plan%" : "extraCNY") +
+            " mode=" + (_panelSuffix.Length > 0 ? "plan%" : "extraCNY") + " src=" + src +
             (string.IsNullOrEmpty(notice) ? "" : " notice=" + Trunc(notice)));
         return true;
     }
 
-    // Kept as the single entry point used by the diagnostics and the live poll:
-    // both now read the Kimi desktop app's own login state and call its quota API.
-    string FetchBalance() {
+    // One /usages response feeds BOTH the tablet monthly figure and the 5h badge.
+    bool ApplyUsagesBody(string body, string src, out double value) {
+        value = double.NaN;
+        double p5, p7, at5, at7;
+        if (ParseUsages(body, out p5, out p7, out at5, out at7)) {
+            lock (_hits) {
+                if (!double.IsNaN(p5)) _ring5hPct = p5;
+                if (!double.IsNaN(p7)) _ring7dPct = p7;
+                if (!double.IsNaN(at5)) _ring5hResetAt = at5;
+                if (!double.IsNaN(at7)) _ring7dResetAt = at7;
+                if (!double.IsNaN(p5) || !double.IsNaN(p7)) _ringKeyAt = NowUnix();
+            }
+            _ringKeyLastTick = Environment.TickCount;
+            Log("ring ok: 5h=" + (double.IsNaN(p5) ? "--" : p5.ToString("0.#", CultureInfo.InvariantCulture)) +
+                "% via " + src);
+        }
+        double usedRatio, extraCny, atMonth;
+        if (!ParseUsagesPlan(body, out usedRatio, out extraCny, out atMonth)) return false;
+        if (!double.IsNaN(atMonth)) _planResetAt = atMonth;
+        if (!FormatPlanReading(usedRatio, extraCny, null, src, out value)) {
+            Log(src + ": plan exhausted and no Extra Usage wallet in payload");
+            return false;
+        }
+        return true;
+    }
+
+    // Kimi Code first: OAuth credential (self-refreshing when expired), then a
+    // configured Kimi Code API key IF its usages payload also carries the monthly total.
+    // Returns false so the caller can fall back to the desktop session.
+    bool TryFetchFromKimiCode(out double value, out string why) {
+        value = double.NaN; why = null;
+        string oauth = ReadKimiCodeOAuthToken(false);
+        if (oauth != null) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    string body = FetchUsages(oauth);
+                    if (ApplyUsagesBody(body, "kimi-code-oauth", out value)) return true;
+                    why = "usages payload has no limit_month_total";
+                    break;                              // payload is valid; refreshing token won't add fields
+                } catch (Exception ex) {
+                    why = ex.Message;
+                    if (attempt == 0 && ex.Message.IndexOf("401") >= 0) {
+                        string fresh = ReadKimiCodeOAuthToken(true);
+                        if (fresh != null) { oauth = fresh; continue; }
+                    }
+                    Log("kimi-code oauth /usages failed: " + why);
+                    break;
+                }
+            }
+        } else {
+            why = _kcCredNote;
+        }
+
+        if (!string.IsNullOrEmpty(_kimiCodeKey)) {
+            try {
+                string body = FetchUsages(_kimiCodeKey);
+                if (ApplyUsagesBody(body, "kimi-code-key", out value)) return true;
+                Log("kimi-code api key usages has no limit_month_total; falling back");
+            } catch (Exception ex) {
+                Log("kimi-code api key /usages failed: " + ex.Message);
+            }
+        }
+        return false;
+    }
+
+    // Single fetch pipeline for BOTH the background poll and synchronous diagnostics:
+    // 0 = ok, 1 = no credential on either source, 2 = request/parse failure (err set).
+    int FetchReadingSync(out double val, out string err) {
+        val = double.NaN; err = null;
+        string kcWhy = null;
+        if (Get("DSHPET_KIMI_TOKEN", "").Length == 0 &&
+            TryFetchFromKimiCode(out val, out kcWhy)) {
+            return 0;
+        }
         string token = ReadKimiToken();
-        if (string.IsNullOrEmpty(token))
-            throw new Exception("no access_token - open the Kimi desktop app so it refreshes one");
-        return FetchKimi(token);
+        if (string.IsNullOrEmpty(token)) {
+            if (!string.IsNullOrEmpty(kcWhy))
+                _tokenInfo = _tokenInfo + "; kimi-code: " + kcWhy;
+            return 1;
+        }
+        string body;
+        try { body = FetchKimi(token); }
+        catch (Exception ex) { err = ex.Message; return 2; }
+        if (!ParseKimiValue(body, out val, out err)) return 2;
+        UpdateRingData();
+        return 0;
     }
 
     string FetchWithHttp() {
@@ -7006,19 +7378,18 @@ public sealed class DshPet : Form {
     // applied by OnTick, so the tablet still reacts within one frame of it
     // arriving. Only one request is ever in flight.
     void PollNow(bool snap) {
-        // The access token is re-read from the Desktop app's leveldb on EVERY poll:
-        // it lives ~15 minutes and the app keeps minting new ones, so a cached copy
-        // would go stale within minutes. Only one request is ever in flight.
+        // Credentials are re-read from disk on EVERY poll: Kimi Code OAuth (/usages)
+        // first with self-refresh when its 15-minute token expires, falling back to
+        // the Desktop app's leveldb token (+ self-refresh) when Kimi Code is absent.
+        // Only one request is ever in flight.
         if (Interlocked.CompareExchange(ref _pollInFlight, 1, 0) != 0) return;
         bool wantSnap = snap;
         ThreadPool.QueueUserWorkItem(delegate {
             try {
-                string token = ReadKimiToken();
-                if (string.IsNullOrEmpty(token)) { FailNoToken(); return; }
-                string body = FetchKimi(token);
                 double val; string err;
-                if (!ParseKimiValue(body, out val, out err)) { Fail(err); return; }
-                UpdateRingData();
+                int rc = FetchReadingSync(out val, out err);
+                if (rc == 1) { FailNoToken(); return; }
+                if (rc != 0) { Fail(err); return; }
                 // A RISE (Extra Usage top-up, or the plan rolling into a new period) is
                 // applied as a silent jump. An UNCHANGED reading must NOT snap: snapping
                 // on "equal" cancelled any queued debt on every poll, so the number
@@ -7068,7 +7439,7 @@ public sealed class DshPet : Form {
             _status = S_NOKEY;
             _lastPollResult = "no access_token";
         }
-        MarkStale("\u6253\u5F00 Kimi \u684C\u9762\u7248");   // open the Kimi desktop app
+        MarkStale(S_NOKEY);                                // sign in to a Kimi account
         Log("poll skipped: " + _tokenInfo);
         _dirty = true;
     }
@@ -7096,11 +7467,11 @@ public sealed class DshPet : Form {
     // blocking variant, used by the offline self-tests only
     void PollNowSync(bool snap) {
         try {
-            string body = FetchBalance();
-            double bal = ParseAnyCny(body);
-            if (double.IsNaN(bal)) { Fail("cannot parse response: " + Trunc(body)); return; }
-            ApplyBalance(bal, snap);
-            UpdateRingData();
+            double val; string err;
+            int rc = FetchReadingSync(out val, out err);
+            if (rc == 1) { FailNoToken(); return; }
+            if (rc != 0) { Fail(err); return; }
+            ApplyBalance(val, snap);
         } catch (Exception ex) { Fail(ex.Message); }
     }
 
@@ -11155,6 +11526,46 @@ public sealed class DshPet : Form {
                           (passD ? "OK" : "FAIL"));
         ok = ok && passD;
 
+        // G1: real /usages shape with both legacy limits[] and precise usages{} map,
+        // monthly total (NOT month_code) and BOOSTER wallet amountLeft (1e6 units/cent).
+        string g1 = "{\"usage\":{\"limit\":\"100\",\"remaining\":\"100\",\"resetTime\":\"2026-12-26T07:47:19Z\"}," +
+                    "\"limits\":[{\"window\":{\"duration\":300,\"timeUnit\":\"TIME_UNIT_MINUTE\"}," +
+                    "\"detail\":{\"limit\":\"100\",\"remaining\":\"75\",\"resetTime\":\"2026-12-24T13:00:00Z\"}}]," +
+                    "\"booster_wallet\":{\"balance\":{\"type\":\"BOOSTER\",\"amount\":\"500000000\",\"amountLeft\":\"250000000\"}}," +
+                    "\"usages\":{\"limit_5h\":{\"used_ratio\":0.25,\"reset_time\":\"2026-12-24T14:00:00Z\"}," +
+                    "\"limit_month_total\":{\"used_ratio\":0.42,\"reset_time\":\"2026-12-29T00:00:00Z\"}," +
+                    "\"limit_month_code\":{\"used_ratio\":0.90,\"reset_time\":\"2026-12-29T00:00:00Z\"}}}";
+        bool gotG1 = ParseUsages(g1, out p5, out p7, out at5, out at7);
+        double uRatio, exCny, atM;
+        bool gotP1 = ParseUsagesPlan(g1, out uRatio, out exCny, out atM);
+        bool passG1 = gotG1 && gotP1 && p5 == 75.0 &&
+                      at5 == ParseIsoToUnix("2026-12-24T14:00:00Z") &&
+                      Math.Abs(uRatio - 0.42) < 1e-9 && Math.Abs(exCny - 2.50) < 1e-9 &&
+                      atM == ParseIsoToUnix("2026-12-29T00:00:00Z");
+        Console.WriteLine("  parse G1 : usages map 5h=" + p5 + " monthUsed=" + uRatio + " extra=" + exCny +
+                          " (want 75 / 0.42 not 0.90 / 2.5) -> " + (passG1 ? "OK" : "FAIL"));
+        ok = ok && passG1;
+
+        // G2: booster_wallet:null before usages{} must NOT be mis-sliced into usages{};
+        // usages-only body (no legacy usage/limits keys) still yields 5h remaining %.
+        string g2 = "{\"booster_wallet\":null,\"usages\":{\"limit_5h\":{\"used_ratio\":0.1}," +
+                    "\"limit_month_total\":{\"used_ratio\":0.995}}}";
+        double p7g, at5g, at7g;
+        bool gotG2r = ParseUsages(g2, out p5, out p7g, out at5g, out at7g);
+        bool gotP2 = ParseUsagesPlan(g2, out uRatio, out exCny, out atM);
+        bool passG2 = gotG2r && gotP2 && Math.Abs(p5 - 90.0) < 1e-6 && Math.Abs(exCny) < 1e-9 &&
+                      double.IsNaN(atM) && Math.Abs(uRatio - 0.995) < 1e-9;
+        Console.WriteLine("  parse G2 : null wallet + usages-only, month 99.5% used -> extra=" + exCny +
+                          " p5=" + p5 + " (want 0 extra, 90% 5h left, valid plan) -> " + (passG2 ? "OK" : "FAIL"));
+        ok = ok && passG2;
+
+        // G3: payloads without limit_month_total must not masquerade as monthly plan readings.
+        double u3, e3, m3;
+        bool passG3 = !ParseUsagesPlan("{\"usages\":{\"limit_5h\":{\"used_ratio\":0.2}}}", out u3, out e3, out m3) &&
+                      !ParseUsagesPlan("<html>401 Unauthorized</html>", out u3, out e3, out m3);
+        Console.WriteLine("  parse G3 : no month_total / HTML rejected -> " + (passG3 ? "OK" : "FAIL"));
+        ok = ok && passG3;
+
         // Text formats the centre readout uses.
         bool passF = RingBadge.PctText(double.NaN) == "--" &&
                      RingBadge.Countdown5h(221) == "3:41" &&
@@ -11802,9 +12213,10 @@ public sealed class DshPet : Form {
 $here = $PSScriptRoot
 if (-not $here) { $here = (Get-Location).Path }
 
-# Nothing to configure. The embedded C# re-reads the Kimi desktop app's own login
-# state (leveldb access_token, ~15 min lifetime) on every poll and calls the same
-# quota endpoint the app itself uses. Read-only: no API key, no token on disk.
+# Nothing to configure. On every poll the embedded C# prefers Kimi Code's OAuth
+# credentials (~/.kimi-code/credentials/kimi-code.json + /coding/v1/usages, refreshing
+# and atomically persisting rotated pairs when needed) and falls back to the Kimi
+# desktop app's leveldb token + GetSubscriptionStats. Tokens are never logged.
 if (-not $env:DSHPET_SPRITE) { $env:DSHPET_SPRITE = Join-Path $here 'sprite.png' }
 if (-not $env:DSHPET_POLL_MS)   { $env:DSHPET_POLL_MS   = '10000' }
 

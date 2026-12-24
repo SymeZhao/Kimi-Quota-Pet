@@ -3,7 +3,7 @@
 贴在 Windows 桌面右下角的小挂件：Kimi 的拟人角色双手举着一块平板，实时显示你的 **Kimi 会员额度**。
 额度每下降一格，她红闪 + 抖动 + 播放打击音，头顶飘出扣减数字。
 
-**不需要 API Key。** Kimi 的会员额度没有对外的开放接口，这个挂件复用了你本机 Kimi 桌面版自己的登录态（只读、只在内存里用），并在桌面版空闲时自己续期。
+**不需要 API Key，也不强制装 Kimi 桌面版。** 只装并登录了 **Kimi Code** 就能用：桌宠读取 Kimi Code 自己的 OAuth 登录态，调同一个 `/coding/v1/usages` 接口同时拿到月度套餐与 5h 额度；本机还有 **Kimi 桌面版** 时，桌面版登录态作为兜底数据源。
 
 ![桌宠实渲](art/preview/final_widget.png)
 
@@ -13,14 +13,14 @@
 
 ## 特性
 
-- **真实额度**：直接调 Kimi 桌面版自己用的额度接口，和你在客户端里看到的一致
-- **不需要 API Key**：从本地登录态读取，不弹框、不要求你填任何东西
-- **自己续期**：桌面版关掉也能继续读（用的是本地 `refresh_token`，不会把桌面版踢下线）
+- **真实额度**：优先用 Kimi Code OAuth 登录态调官方 `/coding/v1/usages`（一次请求同时出月面板和 5h 环）；没装/没登录 Kimi Code 时自动回退 Kimi 桌面版的额度接口，和客户端里看到的一致
+- **不需要 API Key**：从本地 Kimi Code 或 Kimi 桌面版的登录态读取，不弹框、不要求你填 key
+- **自己续期（两个来源都会）**：Kimi Code 的 `access_token` 约 15 分钟过期且 `refresh_token` 每次轮换，桌宠在文件令牌快过期时调 `https://auth.kimi.com/api/oauth/token` 换新并**原子写回 `kimi-code.json`**（仅在文件未被并发修改时写回）；桌面版空闲/关闭时也用本地 `refresh_token` 自续期
 - **四表情差分**：常态 / 扣费忍痛 / 额度见底 / 读不到额度，切换不跳（跨图对齐误差 1px）
 - **停靠位置可选**：右键 → 位置 → 左下角 / 右下角 / 不吸附。前两个立刻归位并记住，「不吸附」松手停在原地（只对本次运行有效）
 - **夜间换脸**：本机时间 **23:00–06:00** 之间，退避脸从微笑换成「担忧」（左下差分）；扣费忍痛、额度见底、读不到额度三个状态照旧优先，不受影响。时窗可在 `state.ini` 里改（`night` / `nightIn` / `nightOut`）
 - **扣费演出**：每次扣费固定走 `0.01` 量子（套餐模式 `0.01%`、额外额度模式 `0.01` 元），红闪 + 抖动 + 打击音 + 头顶飘字（如 `-0.01%`），0.2 秒一次串成一条。右键「测试一次扣费效果」与双击托盘图标都播 **1 次**；「演示连续扣费」按标签金额拆成整数次播放（`-0.05% (5 次)` 就是 5 次 `-0.01%`），标签带单位且与实际次数严格一致。演示只改本地读数，`立即刷新` 或发生真实扣费即恢复
-- **断线可见**：读不到额度时平板显示「打开 Kimi 桌面版」+ `--` + 提示点，并只播一次提示音
+- **断线可见**：两个来源都读不到时平板显示「登录 Kimi 账号」+ `--` + 提示点，并只播一次提示音
 - **套餐双读数 + 两位小数**：套餐模式同时显示**已用 % / 剩余 %**（都保留两位小数，由同一个剩余值换算，两者相加严格等于 `100.00`）；额外额度照旧显示 `¥6.25` 两位小数
 - **平板横排双读数（大标签 + 适度数字）+ 月度时间对照条**：左栏 `已用 %` 在上、暖橙数字在下，右栏 `剩余 %` 在上、冷白数字在下。放大的是**标签字**（基础字号 **`0.195H`**，约 62 逻辑 px，比初版横排标签大约 39%），整组略微上移，**百分比数字保持适度**（基础 `0.25H`、常规 79.5 逻辑 px，宽值共同微缩），无斜杠。下方是暖橙**已用填充** + 平头浅亮**已流逝时间刻度**（橙条未追上刻度 = 健康）。文字和进度条共用 `PanelQuadX/Y`（约 `-6.4°`）。额外额度和离线态仍回退单列大字、不画月条
 - **5h 环形徽章（深蓝天圆环带 + 白底内盘）**：位置仍是精灵 `(13,138)`、外轮廓 `282`、位图 `292×292`，周环与周读数不画。外圈是**深海军蓝圆环带**（`BandW=28`），蓝环轨道 `RIn=125, WIn=12` 居中嵌在带内（两侧各 8px 深色边）；内圈放一块**不透明白底圆盘**（`CenterDiscR=108`、直径 216，柔和白 `#F7FAFD`），与环带内沿之间留 3px 深色隔边，彻底挡住后方软件文字。中心只写一枚**已用百分比**（基础 **84px**，自动按内盘微缩），用**深海军蓝纯色字 `#182034`**，不要粗描边、**蓝色 `5h` 小标签已去掉**。环仍是已用冰蓝弧 + 平头象牙白已流逝时间刻度，**蓝弧未追上刻度 = 健康**。三种模式降级与镜像规则不变
@@ -33,11 +33,11 @@
 
 ## 快速开始
 
-1. 下载本仓库（或 `git clone`），解压到任意目录（路径有中文没问题，**不要放只读位置**）
+1. 下载 [v1.19 运行压缩包](https://github.com/SymeZhao/Kimi-Quota-Pet/releases/download/v1.19/Kimi-Quota-Pet_v1.19_win.zip)（或下载源码 `git clone`），解压到任意目录（路径有中文没问题，**不要放只读位置**）
 2. 双击 **`启动Kimi额度宠物.vbs`**
 3. 她出现在屏幕**右下角**，默认 454×454（`Medio`）。右键她 → 菜单
 
-前提：Windows + 系统自带的 PowerShell 5.1；本机装过并登录过 **Kimi 桌面版**（用于取登录态）。
+前提：Windows + 系统自带的 PowerShell 5.1；本机登录过 **Kimi Code**（推荐，无需桌面版）或 **Kimi 桌面版**，至少其一。
 
 | 操作 | 效果 |
 | --- | --- |
@@ -56,38 +56,64 @@
 
 ## 它是怎么读到额度的
 
+**取数优先级**（统一入口 `FetchReadingSync`）：
+
 ```
-%APPDATA%\kimi-desktop\Local Storage\leveldb
-        │  ① 共享读（不复制、不写入），扫描全部文件与记录，取未过期里 exp 最大的 access_token
+① 环境变量 DSHPET_KIMI_TOKEN（显式调试覆盖）→ 直接走桌面版额度接口
+
+② Kimi Code OAuth（首选、零配置；登录过 Kimi Code 就有）
+   %USERPROFILE%\.kimi-code\credentials\kimi-code.json
+        │  access_token 剩余 >60s 直接用；快过期/过期时用 refresh_token 换票
+        │  POST https://auth.kimi.com/api/oauth/token（表单编码，公开 client_id）
+        │  实测：每次返回新 refresh_token（轮换），但旧 refresh_token 仍可使用
+        │  新令牌对「原子写回 kimi-code.json」（仅当文件里的 refresh_token 未被并发改动）；
+        │  换票遇 invalid_grant 等 400ms 重读文件，若已有更新的 refresh_token 直接采用新票
         ▼
-access_token (JWT, ~15 分钟)
-        │  ② 找不到有效 token 时（桌面版空闲/关闭），用本地 refresh_token 自己续期
-        │     POST https://auth.kimi.com/api/account.gateway.v1.AuthService/RefreshToken
-        │     实测：服务端会换发新 refresh_token，但不会作废旧 token → 桌面版不受影响
+   GET https://api.kimi.com/coding/v1/usages（Bearer = Kimi Code access_token）
+        └─ 一次响应同时给出：月面板月额度 + 月度重置时间 + 5h 环百分比/重置时间 + 额外额度钱包
+           ↳ 失败/字段不全时继续往下兜底
+
+③ Kimi Code API Key（kimi_code_key.txt 或 DSHPET_KIMI_CODE_KEY）
+   GET /coding/v1/usages：仅当返回含 limit_month_total 时承担月面板；纯按量 key 无此字段则继续回退
+
+④ Kimi 桌面版兜底（装过并登录过桌面版时）
+   %APPDATA%\kimi-desktop\Local Storage\leveldb（共享只读；扫全部 WAL 记录 + .ldb 兜底 HarvestTokens）
+        │  取未过期里 exp 最大的 access_token（排除 typ=refresh；首文件优先）
+        │  无有效 access_token 时用本地 refresh_token 自续期（只存内存，绝不写回 leveldb）：
+        │  POST .../AuthService/RefreshToken
         ▼
    POST .../kimi.gateway.membership.v2.MembershipService/GetSubscriptionStats
-   Authorization: Bearer <access_token>
-        │
-        ▼
-   ③ 解析出要显示的那个数
+   （此兜底路径下，5h 环若有 Kimi Code OAuth/key 仍走 /usages 百分比，否则按 5h resetTime 倒计时）
 ```
+
+**`/usages` 字段口径（Kimi Code 主路径）**：
 
 | 字段 | 含义 | 用途 |
 | --- | --- | --- |
-| `subscriptionBalance.amountUsedRatio` | 套餐额度已用比例（按会员周期） | 先算剩余 % 并保留两位小数，再算 `已用 % = 100 − 剩余 %`，同时显示在左/右栏 |
-| `boosterWallets[].moneyLeft.priceInCents` | 额外额度（Extra Usage）余额，单位分 | 折算成元显示 |
-| `notice.tip` | 站内提示（如"套餐已用尽，正在消耗额外额度"） | 写进日志 |
-| `ratelimitCode5h / 7d.resetTime` | 5 小时 / 7 天限流窗口重置时间 | 写进日志；5h 重置时间也供 5h 环使用 |
+| `usages.limit_month_total.used_ratio` | 套餐总额度已用比例（会员周期，与桌面版 `amountUsedRatio` 一致） | 先算剩余 % 保留两位小数，再算 `已用 % = 100 − 剩余 %`，左右栏同显 |
+| `usages.limit_month_total.reset_time` | 月度窗口重置时间（窗口终点） | 月条时间刻度的终点；起点往前推一个自然月 |
+| `usages.limit_month_code.used_ratio` | **Kimi Code 专属子限额**已用比例（与总套餐口径不同） | 主面板**不用**，避免把 Code 子限额误当月度总额度 |
+| `usages.limit_5h.used_ratio` / `reset_time` | 5h 窗口已用比例 / 重置时间（兼容旧 `limits[]` 300 分钟窗口剩余量） | 5h 环已用弧与已流逝时间刻度（百分比保留 1 位小数再转已用显示） |
+| `booster_wallet.balance.amountLeft` | 额外额度剩余量（单位 = 分的百万分之一，即 `÷ 1e6` 得整数分，`type` 为 `BOOSTER`） | 折算成元显示；`amountLeft` 缺省按客户端规则记 0 分（兼容 `combinedMoneyLeft.priceInCents` 兜底） |
 
-**展示口径**：套餐剩余高于 `0.5%` 时显示横排双读数（左暖橙已用、右冷白剩余，上方大标签、下方数字 + 月度条）；套餐用尽或不足时自动切「额外额度 ¥xx.xx」单列；读不到额度时显示提示标题 + `--`，不画月条。
+**桌面版接口字段口径（兜底路径）**：
+
+| 字段 | 含义 | 用途 |
+| --- | --- | --- |
+| `subscriptionBalance.amountUsedRatio` / `expireTime` | 套餐已用比例 / 月度窗口终点 | 同上；窗口起点往前推一个自然月 |
+| `boosterWallets[].moneyLeft.priceInCents` | 额外额度余额（单位分） | 折算成元显示 |
+| `notice.tip` | 站内提示（如"套餐已用尽，正在消耗额外额度"） | 写进日志 |
+| `ratelimitCode5h / 7d.resetTime` | 5 小时 / 7 天限流窗口重置时间 | 写进日志；5h 重置时间供 5h 环倒计时与刻度使用 |
+
+**展示口径**：套餐剩余高于 `0.5%` 时显示横排双读数（左暖橙已用、右冷白剩余，上方大标签、下方数字 + 月度条）；套餐用尽或不足时自动切「额外额度 ¥xx.xx」单列；两条数据源都读不到时显示「登录 Kimi 账号」+ `--`，不画月条。两条数据源经过同一个 `FormatPlanReading` 格式化函数，切换来源不会改变显示含义。
 点"立即刷新额度"会立刻拉一次并对齐（不补播动画）；后台每 10 秒核对一次。
 
 **时间刻度怎么读**（平板月条与 5h 环现在统一用「颜色 = 已用、刻度 = 已流逝时间」）：
 
 | 位置 | 填充/弧 | 刻度 | 健康怎么判 | 数据来源 |
 |---|---|---|---|---|
-| 平板月度条（套餐模式且非离线） | 暖橙填充长度 = **已用额度**比例（`used% / 100`） | 平头浅亮短线（细暗描边）= 月度窗口**已流逝时间**比例；窗口终点 `expireTime`，起点往前推一个自然月 | **填充末端在刻度左边（未追上刻度）= 消耗慢于时间、健康**；越过刻度 = 消耗偏快 | `subscriptionBalance.expireTime`、`amountUsedRatio` |
-| 5h 环 | 冰蓝弧长 = **已用额度**比例（`100% − 剩余%`） | 平头象牙白短刻线（细暗描边）= 5h 窗口**已流逝时间**比例 `(300 − 剩余分钟) ÷ 300`，12 点顺时针、与弧同一比例尺 | **蓝弧在刻度之前（未顺时针追上刻度）= 消耗慢于时间、健康**；追过刻度 = 消耗偏快 | `ratelimitCode5h.resetTime` 或 usages `resetTime`、usages 5h 剩余量 |
+| 平板月度条（套餐模式且非离线） | 暖橙填充长度 = **已用额度**比例（`used% / 100`） | 平头浅亮短线（细暗描边）= 月度窗口**已流逝时间**比例；窗口终点取月额度重置时间，起点往前推一个自然月 | **填充末端在刻度左边（未追上刻度）= 消耗慢于时间、健康**；越过刻度 = 消耗偏快 | `/usages` `limit_month_total.reset_time` 或桌面版 `subscriptionBalance.expireTime`、`amountUsedRatio` |
+| 5h 环 | 冰蓝弧长 = **已用额度**比例（`100% − 剩余%`） | 平头象牙白短刻线（细暗描边）= 5h 窗口**已流逝时间**比例 `(300 − 剩余分钟) ÷ 300`，12 点顺时针、与弧同一比例尺 | **蓝弧在刻度之前（未顺时针追上刻度）= 消耗慢于时间、健康**；追过刻度 = 消耗偏快 | `/usages` `limit_5h`（或旧 `limits[]`）`reset_time`/`resetTime`、5h 剩余量；或桌面版 `ratelimitCode5h.resetTime` |
 
 两者判读规则一致：**颜色进度落后于时间刻度 = 健康**。没拿到重置时间时不画对应刻度；平板月条与 5h 环的刻度都按分钟档自动重绘。离线 `--` 时平板不画月条；5h 环进入倒计时降级时不画用量弧、中心显示 `3:41`，只要还有 5h 重置时间就仍会画已流逝时间刻度。
 
@@ -95,13 +121,13 @@ access_token (JWT, ~15 分钟)
 
 | 模式 | 什么时候出现 | 环内（5h） | 环外（周） |
 | --- | --- | --- | --- |
-| 百分比 | 配了 Kimi Code API Key（或 Kimi Code 的 OAuth 凭据），每分钟调一次官方用量接口 | `63%`（**已用**百分比，蓝弧同值） | 已不再显示 |
-| 倒计时（零配置默认） | 用额度接口本来就带的 5h 重置时间，环变暗 | `3:41`（时:分） | 已不再显示 |
+| 百分比 | 登录过 **Kimi Code**（自动用 OAuth 凭据，过期自续期）或配了 Kimi Code API Key | `63%`（**已用**百分比，蓝弧同值） | 已不再显示 |
+| 倒计时（零 OAuth/key 时） | 只用桌面版登录态读月额度、且没有任何 Kimi Code 凭据时，用接口带的 5h 重置时间，环变暗 | `3:41`（时:分） | 已不再显示 |
 | 离线 / 降级 | 读不到 | `--` | 已不再显示 |
 
 百分比数据超过 **10 分钟**没刷新时环变暗、保留旧值；超过 **30 分钟**直接丢弃，退回倒计时。
-想要百分比：项目根目录放 `kimi_code_key.txt`（一行、纯 key，已在 `.gitignore` 里不入库），或设环境变量 `DSHPET_KIMI_CODE_KEY`。
-桌宠不拿桌面版登录令牌去调这个端点（实测 401），没配 key 就照常用倒计时，其它一切照旧。
+Kimi Code OAuth 存在时会自动提供 5h 百分比，不需要额外配置。只有手头是**纯 API Key 环境**（没有 OAuth 登录态）时才需要把 key 放进项目根目录的 `kimi_code_key.txt`（一行、纯 key，已在 `.gitignore` 里不入库），或设环境变量 `DSHPET_KIMI_CODE_KEY`。
+桌宠不拿桌面版登录令牌去调 `/usages`（实测 401），没有 Kimi Code 凭据和 key 时 5h 环走倒计时，其它功能不受影响。
 
 **表情与状态**（`sprites/` 下四张，同一姿态、对齐误差 1px）：
 
@@ -118,10 +144,10 @@ access_token (JWT, ~15 分钟)
 
 ## 隐私
 
-- 只读打开 Kimi 桌面版的数据文件（`FileShare.ReadWrite`），**不复制、不写入**任何内容
-- 只用两个官方接口：额度查询 + 令牌续期；不消耗额度、不改账号状态
-- `access_token` / `refresh_token` 只在本进程内存中使用；**日志与任何落盘文件都不含 token**
-- 续期拿到的新令牌**不写回** leveldb，桌面版继续用它自己那份
+- Kimi 桌面版数据文件始终**共享只读**打开（`FileShare.ReadWrite`），**不复制、不写入** leveldb
+- Kimi Code OAuth 因为 `refresh_token` 每次轮换，桌宠自续期成功后会把新令牌对**原子写回** `~/.kimi-code/credentials/kimi-code.json`（与 Kimi Code 客户端自己的持久化行为一致；仅当文件里的 `refresh_token` 未变时才写，避免覆盖客户端刚写入的新票）；除这张凭据文件外不写 Kimi 的任何文件
+- 只调官方接口：Kimi Code 用量查询 `/coding/v1/usages`、OAuth 换票 `/api/oauth/token`、桌面版额度查询 `GetSubscriptionStats` 与续期 `RefreshToken`；不消耗额度、不改账号状态
+- `access_token` / `refresh_token` **绝不写进日志**；失败日志也不落原始响应 body（`/usages` 含 `userId`、钱包 ID，只记状态码与字节数）
 - 不向任何第三方发送数据
 
 ---
@@ -130,8 +156,8 @@ access_token (JWT, ~15 分钟)
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| 平板显示「打开 Kimi 桌面版 / --」 | 读不到有效令牌。打开 Kimi 桌面版登录一次即可；桌宠会自己重试并自动恢复 |
-| 环一直显示倒计时，没有百分比 | 没配 **Kimi Code API Key**（桌面版的登录令牌对用量端点返回 401）。项目根目录放 `kimi_code_key.txt`（一行、纯 key）或设环境变量 `DSHPET_KIMI_CODE_KEY`，重启后环才显示百分比；不配也不影响其它功能 |
+| 平板显示「登录 Kimi 账号 / --」 | 两个来源都没拿到有效凭据：本机既没登录过 Kimi Code（或 OAuth 刷新失败且未配 key），也没登录过 Kimi 桌面版。在 Kimi Code 或 Kimi 桌面版里登录一次即可，桌宠下一轮（10 秒）自动恢复 |
+| 环一直显示倒计时，没有百分比 | 说明当前月额度走的是桌面版兜底且本机没有可用的 Kimi Code OAuth/key。登录 Kimi Code，或项目根目录放 `kimi_code_key.txt`（一行、纯 key）/ 设环境变量 `DSHPET_KIMI_CODE_KEY`；纯 OAuth 用户到期自续期异常可看日志 `kimi-code oauth refresh failed` |
 | 数字一直不动 | 你最近没用 Kimi。额度只在你实际消耗时下降 |
 | 她说"扣费"了但数字没变 | 那是在**演示**（右键 → 测试/演示连续扣费），本地演出，不动真实数据；点「立即刷新」可立刻终止演示并恢复真实读数 |
 | 双击 `.vbs` 没反应 / 杀软报警 | 界面用系统自带 PowerShell 5.1 画，`.vbs` 只是隐藏黑框，偶尔被误报；改用 `启动（调试窗口）.cmd` 看报错 |
@@ -147,7 +173,7 @@ access_token (JWT, ~15 分钟)
 
 ```
 kimi_pet.ps1                主程序（PowerShell + 内嵌 C#，WinForms 分层窗口）
-kimi_quota.ps1              额度诊断脚本（-Raw 打印完整返回 / -Json 输出一行结果）
+kimi_quota.ps1              桌面版额度诊断脚本（仅走桌面 leveldb 登录态；-Raw 完整返回 / -Json 一行结果）
 启动Kimi额度宠物.vbs          静默启动
 启动（调试窗口）.cmd          带报错窗口启动
 开机自启（防重复）.vbs        登录自启用的启动器（已在跑就不重复启动）
@@ -159,7 +185,7 @@ state.ini                   运行设置（尺寸/音量/主题/停靠角），�
 安装说明.md                  完整说明书：接口口径、日志对照表、排错、卸载
 AGENTS.md                   维护约定与已知坑（改代码前先看这个）
 art/                        素材：原始参考图、生成的四格图、表情生成提示词、预览图
-tools/                      工具：四格图切图对齐、平板绘制、令牌/续期自检、移植补丁
+tools/                      工具：四格图切图对齐、平板绘制、令牌/续期自检（含 kimi_oauth_refresh_probe.ps1）、移植补丁
 tools/dev/                  开发过程的中间版本（抠图 9 次迭代等），保留作记录，运行不需要
 ```
 
@@ -174,8 +200,8 @@ tools/dev/                  开发过程的中间版本（抠图 9 次迭代等�
 3. `python tools/kimi_make_sprites.py` → 输出 `sprite.png` 与 `sprites/expression_*.png`
 4. 把新坐标抄进 `kimi_pet.ps1` 的 `qx/qy`，重启即可
 
-**改数据源**：`kimi_pet.ps1` 里 `ReadKimiToken()` / `FetchKimi()` / `ParseKimiValue()` 三个方法就是全部数据层，
-接口地址与目录都可以用环境变量覆盖（`DSHPET_KIMI_URL`、`DSHPET_KIMI_REFRESH_URL`、`DSHPET_KIMI_LS`、`DSHPET_KIMI_TOKEN`），
+**改数据源**：统一入口是 `FetchReadingSync()`（优先级：显式 `DSHPET_KIMI_TOKEN` → `TryFetchFromKimiCode()`（OAuth `/usages` → API key `/usages`）→ 桌面版 `ReadKimiToken()` / `FetchKimi()` / `ParseKimiValue()`）。两条路径共用 `FormatPlanReading()` 保证显示口径一致。
+接口地址与目录可用环境变量覆盖（`DSHPET_KIMI_URL`、`DSHPET_KIMI_REFRESH_URL`、`DSHPET_KIMI_LS`、`DSHPET_KIMI_TOKEN`、`DSHPET_KIMI_USAGES_URL`、`DSHPET_KIMI_OAUTH_URL`、`DSHPET_KIMI_CODE_CREDS`），
 另外 `DSHPET_POLL_MS`（轮询毫秒）、`DSHPET_SPRITE`、`DSHPET_SOUND_FILE` 等也可调。
 
 **代码来源**：界面外壳（分层窗口、逐像素透明、命中图、托盘菜单、扣费动画与账目模型）移植自
@@ -188,6 +214,7 @@ tools/dev/                  开发过程的中间版本（抠图 9 次迭代等�
 
 | 版本 | 内容 |
 | --- | --- |
+| v1.19 | **纯 Kimi Code 可用，不再强制依赖 Kimi 桌面版**（2026-12-24）：① 新增 Kimi Code OAuth 主数据源——读 `~/.kimi-code/credentials/kimi-code.json`，调 `GET /coding/v1/usages` 一次同时喂月面板（`usages.limit_month_total`，总套餐口径，不拿 `limit_month_code` 子限额）和 5h 环（优先精确的 `limit_5h.used_ratio`），额外额度按客户端规则取 `booster_wallet.balance.amountLeft`（`÷1e6` 得分）。② Kimi Code `access_token` 15 分钟过期且 `refresh_token` 每次轮换：桌宠在文件令牌剩余 ≤60s 时调 `https://auth.kimi.com/api/oauth/token` 自续期，新令牌对原子写回同一文件（仅当磁盘 `refresh_token` 未变才写，防并发覆盖）；`invalid_grant` 时等待重读磁盘采用更新令牌；401 响应还会强制自续期重试一次。探针实测旧 `refresh_token` 轮换后仍可复用。③ 月面板统一走 `FetchReadingSync()`：显式 `DSHPET_KIMI_TOKEN` → Kimi Code OAuth → 含月度总额的 Kimi Code API Key → 桌面版 leveldb/自续期兜底；格式化共用 `FormatPlanReading()`。④ 离线提示由「打开 Kimi 桌面版」改为中性的「登录 Kimi 账号」，单列标题新增 `LabelSizeFor` 按 `0.84W` 宽度自动微缩并上移避开平板中央红色 K 标志（旧离线长标题曾横穿标志且末两字被裁掉），`--panelcheck` 增加标题宽度断言；`UpdateRingData` 在桌面兜底时同样能用 OAuth 自续期拉 5h 百分比。⑤ 隐私收紧：解析失败不再把原始响应 body（含 `userId`、钱包 UUID）写进日志。⑥ 新增 `tools/kimi_oauth_refresh_probe.ps1` 与 `RunRingTest` 的 `usages{}`/`limit_month_total`/null 钱包离线断言（G1–G3）。 |
 | v1.18 | **修复连续扣费步长被 `1%` 污染、演示名不副实与无饭碗挂账黑洞**（2026-12-24）：① 根因是套餐模式把字段 `_step` 设为 `1.0`，而 `DemoCharge` 开头有 `amount < _step` 就抬成 `_step` 的钳制——点菜单 `-0.05 (5 次)`、`-0.1` 或托盘双击，实际只播 **1 次 `-1%`**（`--simchain` 实测 `DemoCharge(0.05)` 让读数从 30.00 直掉 29.00）；`test.Click` 传 `_step` 也只播一次 `-1%`。② 删除 `_step`，真实扣费 `take`、演示步长、菜单次数统一用常量 `StepYuan = 0.01`（套餐 `0.01%`、额外额度 `0.01` 元，与面板两位小数精度一致）：真实 `0.05%` 下降恢复 5 次 `-0.01%` 连击，每轮补扣队列上限恢复 `0.40`（余量下轮重新推导不丢）。③ 菜单演示次数与实际共用 `DemoCueCount`（不再静默截断 40 次导致 `-0.5` 只降 `0.4`），标签带单位后缀并在菜单打开时刷新（如 `-0.05%  (5 次)`，额外额度模式无 `%`），自定义金额弹窗单位随模式用 `%` / `¥`。「测试一次扣费效果」和托盘双击统一为 1 步（`-0.01%` 或 `-0.01`）；「立即刷新」同时清掉未播完的 `_demoLeft`。④ 无饭碗设定对齐：余额上涨在 `ApplyBalance` 非 `snap` 路径也直接静默重锚（与 `PollNow` 一致，符合「不需要领取」口径），不再挂进只有喂碗才扣减的 `_creditPending` 而冻住读数、吞掉后续真实消耗动画。⑤ 新增 `RunCueStepTest`（`--cuestep` 独立自检并纳入 `--topup`），覆盖套餐 `%` 与额外额度两种模式下的菜单点击、单步测试、真实步进、50 次不截断、`snap` 终止和无饭碗上涨后扣费；给漏保护的 `RunChargeWaitTest` / `RunFeedPauseTest` 补上项目约定的 `KimiHasRiceArt()` 跳过标记。 |
 | v1.17 | **主题菜单改名「月之暗面 / 月之亮面」**（2026-12-24）：右键「外观」子菜单内的选项由 `深色（DSH 风格）` / `浅色` 改为 **`月之暗面`**（深色主题）与 **`月之亮面`**（浅色主题），顺序为暗面在上、亮面在下。菜单勾选索引同步改为 `0=暗面、1=亮面`；内部 `_darkTheme` 与持久化值 `state.ini` 的 `theme=dark|light` 不变，旧配置无需迁移。`MenuReport` 增加带勾选星号的 `themes` 输出，`--menushot` 新增第 5 帧外观子菜单截图且 `MenuBounds()` 纳入外观下拉框；浅/深两色实拍均确认勾选正确。 |
 | v1.16 | **尺寸档位改名 `Piccolo / Medio / Grande`**（2026-12-24）：原“中杯 / 大杯 / 超大杯”改为 `Piccolo`（小，340 px）、`Medio`（中，454 px）、`Grande`（大，624 px），纯尺寸含义、不带快慢板色彩，也不与套餐的 `Andante / Moderato / Allegretto` 等词重复。菜单项显示 `Piccolo  (340 px)` 等并保留 `(像素 px)` 提示与自定义入口；像素常量 `PresetPx`、持久化键 `px` 完全不变，旧设置无需迁移。常量改为纯 ASCII `S_PICCOLO / S_MEDIO / S_GRANDE`，相关注释里的 cup 旧称同步清理。 |

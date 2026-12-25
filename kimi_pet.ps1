@@ -1030,6 +1030,9 @@ public sealed class DshPet : Form {
     const string S_CORNER_L= "\u5DE6\u4E0B\u89D2";                                  // bottom-left
     const string S_CORNER_R= "\u53F3\u4E0B\u89D2";                                  // bottom-right
     const string S_CORNER_F= "\u4E0D\u5438\u9644";                                  // no snapping
+    const string S_MODE     = "\u6A21\u5F0F";                                        // window mode
+    const string S_MODE_STD = "Standard";
+    const string S_MODE_MICRO = "Micro";
     // Manual facing flip. It OVERLAYS the automatic corner facing instead of replacing
     // it: the two are XOR'd, so turning this on always turns her round relative to where
     // the corner would have put her, and crossing the centre line keeps working.
@@ -1086,6 +1089,7 @@ public sealed class DshPet : Form {
     const int IC_QUIT    = 8;
     const int IC_MUTE    = 9;
     const int IC_CORNER  = 11;
+    const int IC_MODE    = 12;
     const int IC_THEME   = 10;
 
     // Volume submenu. Five steps plus mute; the level is stored in state.ini.
@@ -1119,6 +1123,15 @@ public sealed class DshPet : Form {
     // picked no-snapping in the menu. "free" is deliberately NOT persisted: the next
     // start re-docks to the corner state.ini remembers.
     string _corner = "right";
+    bool _microOn;
+    int _microPx = 240;
+    int _microPosX = int.MinValue, _microPosY = int.MinValue;
+    int _stdSizePxForMicro = 454;
+    string _stdCornerForMicro = "right";
+    bool _microFlip;                   // state.ini microFlip=on|off (Micro manual flip, default off)
+    bool _stdFlipForMicro;             // Standard manual flip remembered while Micro is active
+    static readonly int[] MicroPresetPx = new int[] { 160, 240, 320 };
+    int[] ActivePresetPx { get { return _microOn ? MicroPresetPx : PresetPx; } }
     // Mirror state. She is drawn MIRRORED when docked in the RIGHT corner: the artwork
     // sits flush against its LEFT and BOTTOM edges (measured: the left column carries
     // ~330 opaque pixels and the bottom row ~1000, while the right column is nearly
@@ -1170,7 +1183,9 @@ public sealed class DshPet : Form {
     Bitmap[] _moodNormal, _moodRed;
     int _moodCacheW = -1;                            // scaled width the cache was built for
     int _moodCacheWidget = -1;                       // widget size it belongs to
+    int _moodCacheArtGen;                            // art-set generation this cache was built for
     bool _moodChanged;                               // forces one widget repaint
+    int _artGen;                                     // bumped whenever the active _exprArt set changes
     string _selfToken = null;                        // access_token we minted ourselves
     long _selfTokenExp = 0;                          // ...and when it dies (unix seconds)
     readonly object _kcOAuthSync = new object();     // serialises OAuth self-refresh inside this pet
@@ -1231,7 +1246,10 @@ public sealed class DshPet : Form {
     const int EXPR_NERVOUS = 1;   // expression_22 : eyes squeezed shut (charging)
     const int EXPR_ALOOF   = 2;   // expression_12 : pout (bowl left unclaimed)
     const int EXPR_CALM    = 3;   // expression_21 : flat face (iron pot on her head)
-    readonly Bitmap[] _exprArt = new Bitmap[4];
+    Bitmap[] _exprArt = new Bitmap[4];
+    Bitmap[] _microArt;
+    Bitmap[] _stdExprArt;
+    bool _stdHasExpressions;
     int _expr = EXPR_HAPPY;
     bool _hasExpressions;        // false -> keep using the single sprite.png
     // Expression state machine timers, all in seconds.
@@ -1699,6 +1717,7 @@ public sealed class DshPet : Form {
     ToolStripMenuItem _soundItem;
     ToolStripMenuItem _muteItem;
     ToolStripMenuItem _cornerItem;      // the position submenu (left / right / free)
+    ToolStripMenuItem _modeItem;        // window mode submenu (Standard / Micro)
     ToolStripMenuItem _flipItem;        // the manual facing flip (ticked = flipped)
     ToolStripMenuItem _themeItem;
     ToolStripMenuItem _demoItem;
@@ -1766,6 +1785,7 @@ public sealed class DshPet : Form {
         if (!File.Exists(sprite)) throw new FileNotFoundException("sprite not found: " + sprite);
         _flat = new Bitmap(sprite);
         LoadExpressionArt(baseDir);
+        LoadMicroArt(baseDir);
 
         // Top-up props. Both are optional: if the files are missing the recharge
         // still works, it just has no bowl to drag and no hearts to pop.
@@ -1813,8 +1833,9 @@ public sealed class DshPet : Form {
         StartPosition = FormStartPosition.Manual;
         Text = "Kimi Quota Pet";
 
-        ReadState();
+        LoadStateForStartup(HasStandardOnlyFlag(args));
         Relayout();
+        if (_microOn) ClampWidgetToScreen();
         SnapToCorner(true);
         BuildMenu();
 
@@ -2017,6 +2038,13 @@ public sealed class DshPet : Form {
                     g.DrawEllipse(p, 1.4f, 1.4f, 13.2f, 13.2f);
                 break;
             }
+            case IC_MODE: {             // Standard (large frame) / Micro (small accent square)
+                using (Pen p = new Pen(IconInk, 1.4f))
+                    g.DrawRectangle(p, 1.3f, 3.0f, 8.8f, 8.8f);
+                using (SolidBrush b = new SolidBrush(IconAccent))
+                    g.FillRectangle(b, 11.2f, 7.0f, 3.8f, 3.8f);
+                break;
+            }
             }
         }
         return bmp;
@@ -2070,6 +2098,15 @@ public sealed class DshPet : Form {
 
         // ---- display ----
         _menu.Items.Add(NewHeader("\u663E\u793A"));                   // display
+        _modeItem = NewItem(IC_MODE, S_MODE);
+        ToolStripMenuItem modeStd = NewItem(IC_NONE, S_MODE_STD);
+        modeStd.Click += delegate { SetWindowMode(false, true); };
+        _modeItem.DropDownItems.Add(modeStd);
+        ToolStripMenuItem modeMicro = NewItem(IC_NONE, S_MODE_MICRO);
+        modeMicro.Click += delegate { SetWindowMode(true, true); };
+        _modeItem.DropDownItems.Add(modeMicro);
+        _menu.Items.Add(_modeItem);
+
         _sizeItem = NewItem(IC_SIZE, S_SIZE);
         // Presets are a radio group: the current one is marked with the tick the
         // renderer draws into the icon column, so no icon competes with it.
@@ -2305,7 +2342,7 @@ public sealed class DshPet : Form {
     }
     // Menu caption for a preset, showing the pixels the user will actually get.
     string PresetPxLabel(int i) {
-        return "(" + PresetPx[i].ToString(CultureInfo.InvariantCulture) + S_PXLBL + ")";
+        return "(" + ActivePresetPx[i].ToString(CultureInfo.InvariantCulture) + S_PXLBL + ")";
     }
 
     // ToolStrip check marks are reset on every open, so push them here.
@@ -2316,9 +2353,19 @@ public sealed class DshPet : Form {
                 if (di != null) di.Text = DemoMenuLabel(DemoAmounts[i]);
             }
         }
+        int[] presets = ActivePresetPx;
         for (int i = 0; i < SizeNames.Length && i < _sizeItem.DropDownItems.Count; i++) {
             ToolStripMenuItem mi = _sizeItem.DropDownItems[i] as ToolStripMenuItem;
-            if (mi != null) mi.Checked = (_sizePx == PresetPx[i]);
+            if (mi != null) {
+                mi.Text = SizeNames[i] + "  " + PresetPxLabel(i);
+                mi.Checked = (_sizePx == presets[i]);
+            }
+        }
+        if (_modeItem != null && _modeItem.DropDownItems.Count >= 2) {
+            ToolStripMenuItem ms0 = _modeItem.DropDownItems[0] as ToolStripMenuItem;
+            ToolStripMenuItem mm0 = _modeItem.DropDownItems[1] as ToolStripMenuItem;
+            if (ms0 != null) ms0.Checked = !_microOn;
+            if (mm0 != null) { mm0.Checked = _microOn; mm0.Enabled = MicroArtReady(); }
         }
         if (_muteItem != null) _muteItem.Checked = _soundEnabled;
         // Position: one tick on the active corner, like the size presets.
@@ -2326,7 +2373,10 @@ public sealed class DshPet : Form {
             string[] want = new string[] { "left", "right", "free" };
             for (int i = 0; i < want.Length && i < _cornerItem.DropDownItems.Count; i++) {
                 ToolStripMenuItem mi = _cornerItem.DropDownItems[i] as ToolStripMenuItem;
-                if (mi != null) mi.Checked = (_corner == want[i]);
+                if (mi != null) {
+                    mi.Checked = _microOn ? (i == 2) : (_corner == want[i]);
+                    mi.Enabled = !_microOn || i == 2;
+                }
             }
         }
         // The flip row shows its own state, not the resulting facing: with the overlay
@@ -2359,10 +2409,12 @@ public sealed class DshPet : Form {
     // site), so a restart comes back docked - which is what was asked for.
     // Menu action for the manual facing flip. An OVERLAY on the corner facing (XOR), so
     // it never fights the automatic behaviour. Persisted, because a facing the user chose
-    // should survive a restart.
+    // should survive a restart. Micro keeps its own microFlip value so Standard
+    // and Micro never overwrite each others manual flip.
     void SetFlipExtra(bool on, bool persist) {
         if (_flipExtra == on) return;
         _flipExtra = on;
+        if (_microOn) _microFlip = on; else _stdFlipForMicro = on;
         UpdateMirrorGeometry();          // cheap path: no Relayout
         RefreshMenuChecks();
         if (persist) SaveState();
@@ -2372,6 +2424,10 @@ public sealed class DshPet : Form {
 
     void SetCorner(string mode, bool persist) {
         if (mode != "left" && mode != "right" && mode != "free") return;
+        if (_microOn && (mode == "left" || mode == "right")) {
+            Log("position: corner docking ignored in Micro mode");
+            return;
+        }
         _corner = mode;
         // The mirror follows the corner, so the geometry that hangs off it (tablet quad,
         // head anchor, hit map) has to be rebuilt here. This is the CHEAP path
@@ -2390,6 +2446,108 @@ public sealed class DshPet : Form {
             ", mirrored: " + _mirror + ")");
     }
 
+
+    static bool HasStandardOnlyFlag(string[] args) {
+        if (args == null || args.Length == 0) return false;
+        string[] flags = new string[] {
+            "--selftest", "--shot", "--menushot", "--iconshot", "--topup", "--simchain",
+            "--perf", "--ulwcheck", "--animtail", "--bowlgirl", "--panelcheck", "--ringcheck",
+            "--exprcheck", "--corners", "--snap", "--night", "--spend", "--hearts",
+            "--multitarget", "--ironpot", "--manualradar", "--cuestep", "--chargewait", "--feedpause"
+        };
+        for (int i = 0; i < flags.Length; i++) if (Array.IndexOf(args, flags[i]) >= 0) return true;
+        return false;
+    }
+
+    void LoadStateForStartup(bool standardOnly) {
+        ReadState();
+        if (standardOnly) _microOn = false;
+        if (_microOn) ApplyMicroFromState();
+    }
+
+    Point DefaultMicroOffset(int w) {
+        Rectangle vs = SystemInformation.VirtualScreen;
+        Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+        int x = wa.Right - vs.Left - w - 140;
+        int y = wa.Bottom - vs.Top - w - 140;
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        return new Point(x, y);
+    }
+
+    void ApplyMicroFromState() {
+        if (!MicroArtReady()) {
+            Log("micro mode requested but sprites_micro is incomplete; falling back to Standard");
+            _microOn = false;
+            ActivateArtSet(false);
+            return;
+        }
+        _stdSizePxForMicro = _sizePx > 0 ? _sizePx : PresetPx[1];
+        _stdFlipForMicro = _flipExtra;
+        _sizePx = _microPx >= 40 ? _microPx : MicroPresetPx[1];
+        _microPx = _sizePx;
+        _corner = "free";
+        _flipExtra = _microFlip;
+        ActivateArtSet(true);
+        if (_microPosX != int.MinValue && _microPosY != int.MinValue) {
+            _offX = _microPosX; _offY = _microPosY;
+        } else {
+            Point d = DefaultMicroOffset(_sizePx);
+            _offX = d.X; _offY = d.Y;
+        }
+    }
+
+    void SetWindowMode(bool micro, bool persist) {
+        if (micro == _microOn) { RefreshMenuChecks(); return; }
+        if (micro && !MicroArtReady()) {
+            Log("micro mode ignored: sprites_micro must contain all four expression PNGs");
+            RefreshMenuChecks();
+            return;
+        }
+        if (micro) {
+            _stdSizePxForMicro = _sizePx > 0 ? _sizePx : PresetPx[1];
+            if (_corner == "left" || _corner == "right") _stdCornerForMicro = _corner;
+            _stdFlipForMicro = _flipExtra;
+            _microOn = true;
+            _sizePx = _microPx > 0 ? _microPx : MicroPresetPx[1];
+            _corner = "free";
+            _flipExtra = _microFlip;
+            ActivateArtSet(true);
+            _snapping = false;
+            Relayout();
+            if (_microPosX != int.MinValue && _microPosY != int.MinValue) {
+                _offX = _microPosX; _offY = _microPosY;
+            } else {
+                Point d = DefaultMicroOffset(_w);
+                _offX = d.X; _offY = d.Y;
+            }
+            ClampWidgetToScreen();
+        } else {
+            _microPosX = _offX; _microPosY = _offY;
+            _microPx = _sizePx;
+            _microFlip = _flipExtra;
+            _microOn = false;
+            _flipExtra = _stdFlipForMicro;
+            _sizePx = _stdSizePxForMicro > 0 ? _stdSizePxForMicro : PresetPx[1];
+            _corner = (_stdCornerForMicro == "left") ? "left" : "right";
+            ActivateArtSet(false);
+            _snapping = false;
+            Relayout();
+            SnapToCorner(true);
+        }
+        _girlAlpha = null;
+        _girlStampedOn = null;
+        _girlStamped = false;
+        _hitMap = null;
+        _charHitMap = null;
+        _moodChanged = true;
+        RefreshMenuChecks();
+        if (persist) SaveState();
+        RenderToCanvas();
+        PushLayer();
+        Log("window mode: " + (_microOn ? "Micro" : "Standard") + "  px=" + _w +
+            "  corner=" + _corner + "  pos=" + _offX + "," + _offY);
+    }
 
     // ------------------------------------------------------------- settings ---
 
@@ -2476,8 +2634,9 @@ public sealed class DshPet : Form {
     // regardless of the monitor's DPI or scaling. _cm is cleared so the pixel
     // value is what Relayout uses.
     void SetSizePreset(int index) {
-        if (index < 0 || index >= PresetPx.Length) return;
-        SetPixelSize(PresetPx[index]);
+        int[] arr = ActivePresetPx;
+        if (index < 0 || index >= arr.Length) return;
+        SetPixelSize(arr[index]);
         Log("size preset " + index + " (" + SizeNames[index] + ")");
     }
 
@@ -2485,6 +2644,7 @@ public sealed class DshPet : Form {
         if (px < 40) px = 40;
         if (px > 2400) px = 2400;
         _sizePx = px;
+        if (_microOn) _microPx = px;
         // Keep the legacy cm field consistent with the real monitor DPI, so a
         // downgrade (or the diag line) does not report a nonsense figure. A flat
         // 96 here made 454px claim to be 12cm.
@@ -2570,6 +2730,8 @@ public sealed class DshPet : Form {
         // Only switch to the multi-sprite mode when ALL four loaded: a half-filled
         // set would make the pet flicker between two different character scales.
         _hasExpressions = got == files.Length;
+        _stdExprArt = _exprArt;
+        _stdHasExpressions = _hasExpressions;
         if (_hasExpressions) {
             _flat = _exprArt[EXPR_HAPPY];
             _expr = EXPR_HAPPY;
@@ -2579,11 +2741,49 @@ public sealed class DshPet : Form {
         }
     }
 
+    void LoadMicroArt(string baseDir) {
+        string dir = Path.Combine(baseDir, "sprites_micro");
+        string[] files = new string[] {
+            "expression_11.png", "expression_22.png", "expression_12.png", "expression_21.png"
+        };
+        _microArt = new Bitmap[4];
+        int got = 0;
+        for (int i = 0; i < files.Length; i++) {
+            string p = Path.Combine(dir, files[i]);
+            if (!File.Exists(p)) continue;
+            try { using (Bitmap tmp = new Bitmap(p)) { _microArt[i] = new Bitmap(tmp); } got++; }
+            catch (Exception ex) { Log("micro art failed (" + files[i] + "): " + ex.Message); }
+        }
+        Log("micro art loaded: " + got + " of 4");
+    }
+
+    bool MicroArtReady() {
+        if (_microArt == null || _microArt.Length != 4) return false;
+        for (int i = 0; i < 4; i++) if (_microArt[i] == null) return false;
+        return true;
+    }
+
+    void ActivateArtSet(bool micro) {
+        if (micro && MicroArtReady()) {
+            _exprArt = _microArt;
+            _hasExpressions = true;
+        } else if (_stdExprArt != null) {
+            _exprArt = _stdExprArt;
+            _hasExpressions = _stdHasExpressions;
+        }
+        if (_exprArt == null || _exprArt.Length == 0) return;
+        if (_expr < 0 || _expr >= _exprArt.Length) _expr = EXPR_HAPPY;
+        _flat = _exprArt[_expr];
+        _artGen++;
+        _moodCacheWidget = -1;
+        _moodChanged = true;
+    }
+
     // Swap the character art. Rebuilds the whole sprite cache (normal + red + alpha
     // hit map) exactly the way a size change does, so the hit map and the red damage
     // silhouette can never disagree with what is on screen.
     void EnsureMoodCache(int sw, int sh) {
-        if (_moodNormal != null && _moodRed != null && _moodCacheW == sw && _moodCacheWidget == _w) return;
+        if (_moodNormal != null && _moodRed != null && _moodCacheW == sw && _moodCacheWidget == _w && _moodCacheArtGen == _artGen) return;
         DisposeMoodCache();
         int n = 1;
         if (_hasExpressions && _exprArt != null) n = _exprArt.Length;
@@ -2604,6 +2804,7 @@ public sealed class DshPet : Form {
         }
         _moodCacheW = sw;
         _moodCacheWidget = _w;
+        _moodCacheArtGen = _artGen;
         Log("mood cache built: " + n + " moods at " + sw + "x" + sh +
             " in " + Ms(t0).ToString("0") + " ms");
     }
@@ -2631,7 +2832,7 @@ public sealed class DshPet : Form {
         _girlStampedOn = null;
         _eraseMaskForW = -1;               // the silhouette can differ by a pixel or two
         _moodChanged = true;               // forces the widget to be repainted this frame
-        if (_moodNormal == null || _moodRed == null || _moodCacheWidget != _w || _expr >= _moodNormal.Length) {
+        if (_moodNormal == null || _moodRed == null || _moodCacheWidget != _w || _moodCacheArtGen != _artGen || _expr >= _moodNormal.Length) {
             // Cache cold (still starting up, or the size changed under us): fall back to
             // the full path. Measured here so the log shows what the swap USED to cost.
             long t0 = Stopwatch.GetTimestamp();
@@ -4465,7 +4666,7 @@ public sealed class DshPet : Form {
     string SavedCorner() { return _corner == "left" ? "left" : "right"; }
 
 
-    string StatePath { get { return Path.Combine(_baseDir, "state.ini"); } }
+    string StatePath { get { return Get("DSHPET_STATE_FILE", Path.Combine(_baseDir, "state.ini")); } }
     string KeyPath { get { return Path.Combine(_baseDir, "apikey.txt"); } }
 
     void ReadState() {
@@ -4480,10 +4681,21 @@ public sealed class DshPet : Form {
                 int n;
                 // left|right dock; anything else (including a hand-edited value) falls
                 // back to the shipped default: bottom-right.
-                if (k == "corner") _corner = (v.ToLowerInvariant() == "left") ? "left" : "right";
+                if (k == "corner") {
+                    _corner = (v.ToLowerInvariant() == "left") ? "left" : "right";
+                    _stdCornerForMicro = _corner;
+                }
+                if (k == "micro") _microOn = (v.ToLowerInvariant() == "on" || v == "1");
+                else if (k == "microPx" && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) && n >= 40 && n <= 2400)
+                    _microPx = n;
+                else if (k == "microX" && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n))
+                    _microPosX = n;
+                else if (k == "microY" && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n))
+                    _microPosY = n;
+                else if (k == "microFlip") _microFlip = (v.ToLowerInvariant() == "on" || v == "1");
                 // The manual facing overlay. Absent means "off", so an older state.ini
-                // simply keeps the automatic behaviour.
-                if (k == "flip") _flipExtra = (v.ToLowerInvariant() == "on" || v == "1");
+                // simply keeps the automatic behaviour. Micro has its own microFlip key.
+                if (k == "flip") { _flipExtra = (v.ToLowerInvariant() == "on" || v == "1"); _stdFlipForMicro = _flipExtra; }
                 // Night mode: "night" is the switch, the hours are optional and fall
                 // back to the shipped 23 -> 6, so a hand-edited file stays valid.
                 if (k == "night") _nightOn = (v.ToLowerInvariant() != "off" && v != "0");
@@ -4522,19 +4734,31 @@ public sealed class DshPet : Form {
         try {
             // px is what the size presets and the custom entry use; cm stays so an
             // older build could still read the file. volume/sound are live settings.
+            int pxSave = _microOn ? _stdSizePxForMicro : _sizePx;
+            string cornerLine = _microOn
+                ? ("corner=" + _stdCornerForMicro + "\r\n")
+                : (_corner == "free" ? "" : "corner=" + _corner + "\r\n");
+            int mxSave = _microOn ? _offX : _microPosX;
+            int mySave = _microOn ? _offY : _microPosY;
+            if (_microOn) { _microPosX = mxSave; _microPosY = mySave; _microPx = _sizePx; }
+            string microLines =
+                "micro=" + (_microOn ? "on" : "off") + "\r\n" +
+                "microFlip=" + ((_microOn ? _flipExtra : _microFlip) ? "on" : "off") + "\r\n" +
+                "microPx=" + (_microOn ? _sizePx : _microPx).ToString(CultureInfo.InvariantCulture) + "\r\n" +
+                (mxSave != int.MinValue ? "microX=" + mxSave.ToString(CultureInfo.InvariantCulture) + "\r\n" : "") +
+                (mySave != int.MinValue ? "microY=" + mySave.ToString(CultureInfo.InvariantCulture) + "\r\n" : "");
             File.WriteAllText(StatePath,
-                "px=" + _sizePx.ToString(CultureInfo.InvariantCulture) + "\r\n" +
+                "px=" + pxSave.ToString(CultureInfo.InvariantCulture) + "\r\n" +
                 "cm=" + _cm.ToString("0.##", CultureInfo.InvariantCulture) + "\r\n" +
                 "volume=" + _volume.ToString(CultureInfo.InvariantCulture) + "\r\n" +
                 "sound=" + (_soundEnabled ? "1" : "0") + "\r\n" +
-                // The runtime-only "free" corner is never written: state.ini keeps
-                // whichever docked corner the user last chose.
-                (_corner == "free" ? "" : "corner=" + _corner + "\r\n") +
-                (_flipExtra ? "flip=on\r\n" : "flip=off\r\n") +
+                cornerLine +
+                ((_microOn ? _stdFlipForMicro : _flipExtra) ? "flip=on\r\n" : "flip=off\r\n") +
                 "night=" + (_nightOn ? "on" : "off") + "\r\n" +
                 "nightIn=" + _nightIn.ToString(CultureInfo.InvariantCulture) + "\r\n" +
                 "nightOut=" + _nightOut.ToString(CultureInfo.InvariantCulture) + "\r\n" +
-                "theme=" + (_darkTheme ? "dark" : "light") + "\r\n",
+                "theme=" + (_darkTheme ? "dark" : "light") + "\r\n" +
+                microLines,
                 Encoding.ASCII);
         } catch { }
     }
@@ -4888,7 +5112,7 @@ public sealed class DshPet : Form {
             // run, and "free" never reaches here with a changed corner (SyncSideToPosition
             // bails out in that mode), so this cannot invent a corner the user did not ask
             // for.
-            if (_corner == "left" || _corner == "right") SaveState();
+            if (_microOn || _corner == "left" || _corner == "right") SaveState();
             // Release -> fly back to the docked corner; in no-snap mode she stays put.
             ClampWidgetToScreen();
             SnapToCorner(false);
@@ -5203,8 +5427,10 @@ public sealed class DshPet : Form {
                 buf.Flush();
             } finally { buf.Dispose(); }
             _paintRectCanvas = widgetRect;                 // the badge clips to this
-            DrawScreen();                              // transparent screen + text only
-            if (!_connected && _lastPollResult.Length > 0) DrawAlert();
+            if (!_microOn) {
+                DrawScreen();                              // transparent screen + text only
+                if (!_connected && _lastPollResult.Length > 0) DrawAlert();
+            }
         }
         if (_perfPhases) { _phSprite += Ms(t0); t0 = Stopwatch.GetTimestamp(); }
 
@@ -5921,6 +6147,7 @@ public sealed class DshPet : Form {
     // widget pixels. Derived from the constants, so it follows any future move of
     // the badge without a second number to keep in sync.
     int RingPadPx() {
+        if (_microOn) return 0;
         double over = Math.Max(-RingBadge.BoundsL, RingBadge.BoundsR - SpriteSourceW);
         over = Math.Max(over, -RingBadge.BoundsT);
         over = Math.Max(over, RingBadge.BoundsB - SpriteSourceW);
@@ -7834,7 +8061,8 @@ public sealed class DshPet : Form {
 
         DshPet pet = new DshPet(baseDir, args);
         if (selftest || shot || menuShot || iconShot || topupTest || simchain || perfTest || ulwTest ||
-            animTail || bowlGirl || panelCheck || ringCheck) pet.NoSaveForTest();
+            animTail || bowlGirl || panelCheck || ringCheck ||
+            Array.IndexOf(args, "--micro") >= 0) pet.NoSaveForTest();
 
         if (shot) {
             System.Windows.Forms.Timer shotTimer = new System.Windows.Forms.Timer();
@@ -7958,7 +8186,7 @@ public sealed class DshPet : Form {
             // resampling, so the artwork itself can be judged and any shape that
             // runs off its 16x16 cell is obvious.
             int[] kinds = new int[] { IC_REFRESH, IC_BOLT, IC_BOWL, IC_CASCADE, IC_SIZE,
-                                      IC_SOUND, IC_KEY, IC_QUIT, IC_MUTE, IC_THEME };
+                                      IC_SOUND, IC_KEY, IC_QUIT, IC_MUTE, IC_THEME, IC_MODE };
             int s = 8, cell = 16, pad = 6;
             int cw = cell * s + pad;
             using (Bitmap sheet = new Bitmap(kinds.Length * cw + pad, cw + cell + pad * 3,
@@ -8149,6 +8377,15 @@ public sealed class DshPet : Form {
         // Standalone: the position submenu (left / right / no snapping).
         if (Array.IndexOf(args, "--corners") >= 0) {
             pet.RunCornerModeTest();
+            Console.WriteLine("done");
+            Application.Exit();
+            return;
+        }
+
+        // Standalone: Standard / Micro window mode switch, rendering and state.ini roundtrip.
+        if (Array.IndexOf(args, "--micro") >= 0) {
+            pet.NoSaveForTest();
+            pet.RunWindowModeTest(baseDir);
             Console.WriteLine("done");
             Application.Exit();
             return;
@@ -9060,6 +9297,17 @@ public sealed class DshPet : Form {
             for (int i = 0; i < _sizeItem.DropDownItems.Count; i++) {
                 if (i > 0) sb.Append(", ");
                 sb.Append(_sizeItem.DropDownItems[i].Text);
+            }
+            sb.Append("]");
+        }
+        if (_modeItem != null) {
+            RefreshMenuChecks();
+            sb.Append(" modes=[");
+            for (int i = 0; i < _modeItem.DropDownItems.Count; i++) {
+                if (i > 0) sb.Append(", ");
+                ToolStripMenuItem mi = _modeItem.DropDownItems[i] as ToolStripMenuItem;
+                sb.Append(_modeItem.DropDownItems[i].Text);
+                if (mi != null && mi.Checked) sb.Append("*");
             }
             sb.Append("]");
         }
@@ -12156,6 +12404,162 @@ public sealed class DshPet : Form {
             : "FAIL - hearts=" + _hearts.Count + " withinRange=" + sized +
               " (want " + lo + ".." + hi + "px)"));
         ResetDemoForTest();
+    }
+
+    int NonGirlPixelsOnCanvas() {
+        if (_canvas == null || _sprNormal == null) return -1;
+        int x0 = Math.Max(0, _offX - 24), y0 = Math.Max(0, _offY - 24);
+        int x1 = Math.Min(_canvas.Width, _offX + _w + 24), y1 = Math.Min(_canvas.Height, _offY + _h + 24);
+        if (x1 <= x0 || y1 <= y0) return -1;
+        int extra = 0;
+        Buf b = new Buf(_canvas, new Rectangle(x0, y0, x1 - x0, y1 - y0));
+        Buf sb = new Buf(_sprNormal);
+        try {
+            for (int y = 0; y < b.H; y++) {
+                int ly = (y0 + y) - _offY;
+                for (int x = 0; x < b.W; x++) {
+                    if (b.P[y * b.Stride + x * 4 + 3] == 0) continue;
+                    int lx = (x0 + x) - _offX;
+                    bool inside = (lx >= 0 && lx < sb.W && ly >= 0 && ly < sb.H);
+                    int sx = inside ? (_mirror ? (sb.W - 1 - lx) : lx) : 0;
+                    int sa = inside ? sb.P[ly * sb.Stride + sx * 4 + 3] : 0;
+                    if (sa == 0) extra++;
+                }
+            }
+        } finally { sb.Dispose(); b.Dispose(); }
+        return extra;
+    }
+
+    public void RunWindowModeTest(string baseDir) {
+        GoOffline();
+        _noNetwork = true;
+        NoSaveForTest();
+        Console.WriteLine("Standard / Micro window mode test (offline)");
+        int fails = 0;
+        string oldEnv = Environment.GetEnvironmentVariable("DSHPET_STATE_FILE");
+        string tmpIni = Path.Combine(Path.GetTempPath(), "kimi_pet_micro_test_" + Guid.NewGuid().ToString("N") + ".ini");
+        try {
+            Environment.SetEnvironmentVariable("DSHPET_STATE_FILE", tmpIni);
+            _microPx = MicroPresetPx[1]; _microPosX = int.MinValue; _microPosY = int.MinValue;
+            SetWindowMode(false, false);
+            SetPixelSize(454);
+            SetCorner("right", false);
+            PumpTicks(4);
+            RenderToCanvas();
+            int stdNonGirl = NonGirlPixelsOnCanvas();
+            Console.WriteLine("standard baseline: nonGirlPixels=" + stdNonGirl + "  " + MenuReport());
+            if (_microOn || _sizePx != 454 || _corner != "right" || RingPadPx() <= 0 || stdNonGirl <= 0) fails++;
+            if (!MicroArtReady()) { Console.WriteLine("FAIL  sprites_micro missing"); fails++; }
+            else {
+                SetFlipExtra(true, false);   // Standard manual flip on; Micro defaults to its own off
+                _microFlip = false;
+                SetWindowMode(true, true);
+                Environment.SetEnvironmentVariable("DSHPET_STATE_FILE", tmpIni);
+                SetWindowMode(false, false);
+                SetWindowMode(true, true);
+                RefreshMenuChecks();
+                bool microFlipAutoOff = !_flipExtra && !_mirror;
+                if (!microFlipAutoOff) fails++;
+                Console.WriteLine((microFlipAutoOff ? "PASS  " : "FAIL  ") +
+                    "micro defaults to flip off (unmirrored) even when Standard flip=on");
+                Console.WriteLine("micro baseline: px=" + _sizePx + " ringPad=" + RingPadPx() + "  " + MenuReport());
+
+                _floaters.Clear(); _hits.Clear(); _nervousT = 0; _headSquashT = HeadSquashDur;
+                UpdateExpression(0.05);
+                RenderToCanvas();
+                int microIdleNonGirl = NonGirlPixelsOnCanvas();
+                bool microVisualOk = _microOn && _corner == "free" &&
+                    _sizePx == MicroPresetPx[1] && RingPadPx() == 0 &&
+                    object.ReferenceEquals(_exprArt, _microArt) && _moodCacheArtGen == _artGen &&
+                    microIdleNonGirl == 0;
+                if (!microVisualOk) fails++;
+                Console.WriteLine((microVisualOk ? "PASS  " : "FAIL  ") +
+                    "micro shows ONLY sprite pixels (nonGirlPixels=" + microIdleNonGirl + " vs standard " + stdNonGirl +
+                    "), micro art cache warm, no ring pad");
+                SaveCanvas(Path.Combine(baseDir, "_shot_micro_idle.png"));
+
+                ResetDemoForTest();
+                DemoCharge(0.03);
+                PumpTicks(8);
+                RenderToCanvas();
+                bool hitOk = (_hits.Count > 0 || _floaters.Count > 0) && _expr == EXPR_NERVOUS;
+                if (!hitOk) fails++;
+                Console.WriteLine((hitOk ? "PASS  " : "FAIL  ") +
+                    "micro charge hit feedback works: expr=" + _expr + " hits=" + _hits.Count + " floaters=" + _floaters.Count);
+                SaveCanvas(Path.Combine(baseDir, "_shot_micro_hit.png"));
+
+                Rectangle vs = SystemInformation.VirtualScreen;
+                int pxX = Math.Max(20, vs.Left + 320);
+                int pyY = Math.Max(20, vs.Top + 180);
+                SetPixelSize(200);
+                _offX = pxX; _offY = pyY;
+                SetFlipExtra(true, false);   // flip Micro ON: microFlip=on saved, Standard flip stays on
+                ResetDemoForTest();
+                _noSave = false;
+                SaveState();
+                _noSave = true;
+                string ini = File.ReadAllText(tmpIni);
+                bool iniOk = ini.Contains("px=454\r\n") && ini.Contains("corner=right\r\n") &&
+                    ini.Contains("micro=on\r\n") && ini.Contains("microFlip=on\r\n") && ini.Contains("microPx=200\r\n") &&
+                    ini.Contains("microX=" + pxX.ToString(CultureInfo.InvariantCulture) + "\r\n") &&
+                    ini.Contains("microY=" + pyY.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                if (!iniOk) fails++;
+                Console.WriteLine((iniOk ? "PASS  " : "FAIL  ") + "micro ini keeps standard px/corner/flip and saves micro position + microFlip");
+
+                _microOn = false; _sizePx = 0; _corner = "right"; _offX = 0; _offY = 0;
+                _microPx = 240; _microPosX = int.MinValue; _microPosY = int.MinValue;
+                _flipExtra = false; _microFlip = false; _stdFlipForMicro = false;
+                ActivateArtSet(false);
+                LoadStateForStartup(false);
+                Relayout();
+                if (_microOn) ClampWidgetToScreen();
+                bool restartOk = _microOn && _sizePx == 200 && _offX == pxX && _offY == pyY &&
+                    _flipExtra && _mirror &&
+                    object.ReferenceEquals(_exprArt, _microArt);
+                if (!restartOk) fails++;
+                Console.WriteLine((restartOk ? "PASS  " : "FAIL  ") +
+                    "restart restores Micro mode, microPx=200, saved offset and microFlip=on");
+
+                SetWindowMode(false, true);
+                RefreshMenuChecks();
+                bool backOk = !_microOn && _sizePx == 454 && _corner == "right" &&
+                    _flipExtra && !_mirror &&
+                    !object.ReferenceEquals(_exprArt, _microArt) && RingPadPx() > 0;
+                string mr = MenuReport();
+                bool menuStdOk = mr.Contains("modes=[Standard*, Micro]") && mr.Contains("Piccolo  (340 px)");
+                if (!backOk || !menuStdOk) fails++;
+                Console.WriteLine(((backOk && menuStdOk) ? "PASS  " : "FAIL  ") +
+                    "back to Standard restores px=454 corner=right flip, standard art and Standard* tick");
+
+                SetWindowMode(true, false);
+                RefreshMenuChecks();
+                string mr2 = MenuReport();
+                bool menuMicroOk = mr2.Contains("modes=[Standard, Micro*]") && mr2.Contains("Piccolo  (160 px)");
+                if (!menuMicroOk) fails++;
+                Console.WriteLine((menuMicroOk ? "PASS  " : "FAIL  ") + "Micro menu shows Micro* and Micro preset pixel labels");
+                SetFlipExtra(false, false);
+                SetWindowMode(false, false);
+                SetWindowMode(true, false);
+                bool microFlipMemOk = !_flipExtra && !_mirror;
+                SetFlipExtra(true, false);
+                SetWindowMode(false, false);
+                SetWindowMode(true, false);
+                microFlipMemOk = microFlipMemOk && _flipExtra && _mirror;
+                if (!microFlipMemOk) fails++;
+                Console.WriteLine((microFlipMemOk ? "PASS  " : "FAIL  ") +
+                    "micro remembers its own flip toggles across Standard round-trips");
+                SetWindowMode(false, false);
+            }
+        } catch (Exception ex) {
+            fails++;
+            Console.WriteLine("FAIL  exception: " + ex);
+        } finally {
+            Environment.SetEnvironmentVariable("DSHPET_STATE_FILE", oldEnv);
+            try { if (File.Exists(tmpIni)) File.Delete(tmpIni); } catch { }
+            _noSave = true;
+            SetWindowMode(false, false);
+        }
+        Console.WriteLine("verdict: " + (fails == 0 ? "OK - Standard/Micro window mode" : "FAIL - " + fails + " failed checks"));
     }
 
     public void RunSelfTest(string baseDir) {

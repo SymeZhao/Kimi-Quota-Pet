@@ -18,6 +18,7 @@
 - **自己续期（两个来源都会）**：Kimi Code 的 `access_token` 约 15 分钟过期且 `refresh_token` 每次轮换，桌宠在文件令牌快过期时调 `https://auth.kimi.com/api/oauth/token` 换新并**原子写回 `kimi-code.json`**（仅在文件未被并发修改时写回）；桌面版空闲/关闭时也用本地 `refresh_token` 自续期
 - **四表情差分**：常态 / 扣费忍痛 / 额度见底 / 读不到额度，切换不跳（跨图对齐误差 1px）
 - **停靠位置可选**：右键 → 位置 → 左下角 / 右下角 / 不吸附。前两个立刻归位并记住，「不吸附」松手停在原地（只对本次运行有效）
+- **窗口模式 `Standard / Micro`**：右键 → 模式 切换。`Standard` 是现有举牌额度挂件（平板读数、月条、5h 环、角落吸附）；`Micro` 换成**不举平板的小立绘**（`sprites_micro/`），**不显示额度环和平板读数**，平时只有角色和四表情状态，扣费时保留原版红闪、平移抖动、打击音与 `-0.01%` 飘字。Micro 默认**不吸附且持久记忆自己的位置、尺寸与翻转开关**（写进 `state.ini` 的 `microX/microY/microPx/microFlip`，其中 `翻转立绘` 首次进 Micro 默认关闭，之后记住你在 Micro 里的手动选择），切回 `Standard` 完整恢复原来的尺寸、停靠角与 `flip`——适合把数字交给其他监控面板、只让 Kimi 以受击反馈陪在桌面空白处，与其它插件零耦合。内置 `sprites_micro/` 立绘为「正比坐姿、腿上放笔记本、低头看屏幕」的原生四表情差分（脸部遮罩外共用同一身体像素，换表情身体零抖动、扣费连人带电脑一起红闪）；也可随时用你自己的同规格四张 PNG 同名覆盖
 - **夜间换脸**：本机时间 **23:00–06:00** 之间，退避脸从微笑换成「担忧」（左下差分）；扣费忍痛、额度见底、读不到额度三个状态照旧优先，不受影响。时窗可在 `state.ini` 里改（`night` / `nightIn` / `nightOut`）
 - **扣费演出**：每次扣费固定走 `0.01` 量子（套餐模式 `0.01%`、额外额度模式 `0.01` 元），红闪 + 抖动 + 打击音 + 头顶飘字（如 `-0.01%`），0.2 秒一次串成一条。右键「测试一次扣费效果」与双击托盘图标都播 **1 次**；「演示连续扣费」按标签金额拆成整数次播放（`-0.05% (5 次)` 就是 5 次 `-0.01%`），标签带单位且与实际次数严格一致。演示只改本地读数，`立即刷新` 或发生真实扣费即恢复
 - **断线可见**：两个来源都读不到时平板显示「登录 Kimi 账号」+ `--` + 提示点，并只播一次提示音
@@ -33,7 +34,7 @@
 
 ## 快速开始
 
-1. 下载 [v1.19 运行压缩包](https://github.com/SymeZhao/Kimi-Quota-Pet/releases/download/v1.19/Kimi-Quota-Pet_v1.19_win.zip)（或下载源码 `git clone`），解压到任意目录（路径有中文没问题，**不要放只读位置**）
+1. 下载 [v1.20 运行压缩包](https://github.com/SymeZhao/Kimi-Quota-Pet/releases/download/v1.20/Kimi-Quota-Pet_v1.20_win.zip)（或下载源码 `git clone`），解压到任意目录（路径有中文没问题，**不要放只读位置**）
 2. 双击 **`启动Kimi额度宠物.vbs`**
 3. 她出现在屏幕**右下角**，默认 454×454（`Medio`）。右键她 → 菜单
 
@@ -42,7 +43,7 @@
 | 操作 | 效果 |
 | --- | --- |
 | 左键按住拖动 | 移动；松手吸附回右下角 |
-| 右键 | 立即刷新额度 / 测试一次扣费 / 演示连续扣费 / 尺寸（`Piccolo / Medio / Grande`）/ **位置**（角落 + 翻转立绘）/ 外观（`月之暗面 / 月之亮面`）/ 声音 / 退出 |
+| 右键 | 立即刷新额度 / 测试一次扣费 / 演示连续扣费 / **模式（`Standard / Micro`）** / 尺寸（`Piccolo / Medio / Grande`）/ **位置**（角落 + 翻转立绘）/ 外观（`月之暗面 / 月之亮面`）/ 声音 / 退出 |
 | 双击托盘图标 | 手动触发一次扣费动画 |
 
 尺寸三档用意大利语尺寸词命名：**`Piccolo`（340 px，小） / `Medio`（454 px，中、默认） / `Grande`（624 px，大）**，右键尺寸菜单里显示为 `Piccolo  (340 px)` 等并附像素数，另可自定义。名字与会员套餐的意大利语命名风格呼应，但不借用套餐原词。声音有开关和五档音量，改完立刻生效并记住。
@@ -178,7 +179,8 @@ kimi_quota.ps1              桌面版额度诊断脚本（仅走桌面 leveldb �
 启动（调试窗口）.cmd          带报错窗口启动
 开机自启（防重复）.vbs        登录自启用的启动器（已在跑就不重复启动）
 sprite.png                  立绘（她双手举着平板）
-sprites/expression_*.png    四表情差分
+sprites/expression_*.png    四表情差分（Standard 模式）
+sprites_micro/               Micro 模式专用无平板立绘（同名四张，当前为正比坐姿笔记本立绘，替换规则见下）
 pet.ico                     托盘与快捷方式图标
 hit.mp3                     扣费音效（取自 VK-1，MIT）
 state.ini                   运行设置（尺寸/音量/主题/停靠角），首次运行自动生成
@@ -198,7 +200,9 @@ tools/dev/                  开发过程的中间版本（抠图 9 次迭代等�
    （半身、双手举空白深色平板、纯白背景无道具、四格只有脸不同）
 2. `python tools/kimi_grid_check2.py` → 切图、抠图、按平板对齐，并打印新的平板四角坐标
 3. `python tools/kimi_make_sprites.py` → 输出 `sprite.png` 与 `sprites/expression_*.png`
-4. 把新坐标抄进 `kimi_pet.ps1` 的 `qx/qy`，重启即可
+4. 把新坐标抄进 `kimi_pet.ps1` 的 `PanelQuadX/Y`（源图像素，顺序 TL/TR/BR/BL），重启即可
+
+**替换 Micro 模式立绘**：`sprites_micro/` 下也是同名四张 `expression_11/22/12/21.png`（推荐正方形 `1024×1024` 透明底，人物撑满约九成高度，同姿态像素级对齐）。直接同名覆盖这四个 PNG、退出并重启桌宠即可，**不要动** Standard 模式的 `sprite.png` 与 `sprites/`，也不用改 `PanelQuadX/Y`。内置四张立绘为多参考图一次生成的 2×2 正比坐姿笔记本四格差分，本地抠图后以 `11` 为基准做脸部遮罩外身体像素与 alpha 锁定（生成与处理脚本在本地 `promo/micro_gen/`，不入库）；临时占位图可用 `tools/kimi_make_micro_placeholders.py` 重新生成；生图规格与提示词见 `art/Kimi差分立绘-生成提示词.md` 第十一节。验证命令：`powershell -NoProfile -ExecutionPolicy Bypass -File .\kimi_pet.ps1 --micro`（看输出 `verdict: OK` 和 `_shot_micro_idle.png` / `_shot_micro_hit.png`）。
 
 **改数据源**：统一入口是 `FetchReadingSync()`（优先级：显式 `DSHPET_KIMI_TOKEN` → `TryFetchFromKimiCode()`（OAuth `/usages` → API key `/usages`）→ 桌面版 `ReadKimiToken()` / `FetchKimi()` / `ParseKimiValue()`）。两条路径共用 `FormatPlanReading()` 保证显示口径一致。
 接口地址与目录可用环境变量覆盖（`DSHPET_KIMI_URL`、`DSHPET_KIMI_REFRESH_URL`、`DSHPET_KIMI_LS`、`DSHPET_KIMI_TOKEN`、`DSHPET_KIMI_USAGES_URL`、`DSHPET_KIMI_OAUTH_URL`、`DSHPET_KIMI_CODE_CREDS`），
@@ -214,6 +218,7 @@ tools/dev/                  开发过程的中间版本（抠图 9 次迭代等�
 
 | 版本 | 内容 |
 | --- | --- |
+| v1.20 | **Standard / Micro 双窗口模式**（2026-12-25，右键 → 模式）：`Micro` 切换至 `sprites_micro/` 无平板立绘，隐藏 5h 环、平板读数/月条与离线红点（不画任何非立绘叠加像素），只保留四表情状态与原版扣费受击（红闪、平移抖动、打击音、`-0.01%` 飘字）；默认不吸附并用独立的 `microX`/`microY`/`microPx` 持久记忆位置与尺寸（三档 `Piccolo/Medio/Grande` 映射 `160/240/320` px），`state.ini` 中标准模式的 `px` 与 `corner` 始终保留、切回 `Standard` 完整恢复；标准模式的运行时「不吸附」仍只对本次运行有效。表情缓存加入立绘代次号 `_artGen` 防止两套同尺寸立绘共用缓存；Micro 素材缺失时菜单 `Micro` 置灰且 `micro=on` 启动自动回退 `Standard`。自检 flag（`--shot`/`--panelcheck` 等）强制以 Standard 模式运行；新增离线自检 `--micro`；Micro 的「翻转立绘」独立持久化为 `microFlip`（默认关，切模式/重启恢复各自开关，不污染 Standard 的 `flip`）。 |
 | v1.19 | **纯 Kimi Code 可用，不再强制依赖 Kimi 桌面版**（2026-12-24）：① 新增 Kimi Code OAuth 主数据源——读 `~/.kimi-code/credentials/kimi-code.json`，调 `GET /coding/v1/usages` 一次同时喂月面板（`usages.limit_month_total`，总套餐口径，不拿 `limit_month_code` 子限额）和 5h 环（优先精确的 `limit_5h.used_ratio`），额外额度按客户端规则取 `booster_wallet.balance.amountLeft`（`÷1e6` 得分）。② Kimi Code `access_token` 15 分钟过期且 `refresh_token` 每次轮换：桌宠在文件令牌剩余 ≤60s 时调 `https://auth.kimi.com/api/oauth/token` 自续期，新令牌对原子写回同一文件（仅当磁盘 `refresh_token` 未变才写，防并发覆盖）；`invalid_grant` 时等待重读磁盘采用更新令牌；401 响应还会强制自续期重试一次。探针实测旧 `refresh_token` 轮换后仍可复用。③ 月面板统一走 `FetchReadingSync()`：显式 `DSHPET_KIMI_TOKEN` → Kimi Code OAuth → 含月度总额的 Kimi Code API Key → 桌面版 leveldb/自续期兜底；格式化共用 `FormatPlanReading()`。④ 离线提示由「打开 Kimi 桌面版」改为中性的「登录 Kimi 账号」，单列标题新增 `LabelSizeFor` 按 `0.84W` 宽度自动微缩并上移避开平板中央红色 K 标志（旧离线长标题曾横穿标志且末两字被裁掉），`--panelcheck` 增加标题宽度断言；`UpdateRingData` 在桌面兜底时同样能用 OAuth 自续期拉 5h 百分比。⑤ 隐私收紧：解析失败不再把原始响应 body（含 `userId`、钱包 UUID）写进日志。⑥ 新增 `tools/kimi_oauth_refresh_probe.ps1` 与 `RunRingTest` 的 `usages{}`/`limit_month_total`/null 钱包离线断言（G1–G3）。 |
 | v1.18 | **修复连续扣费步长被 `1%` 污染、演示名不副实与无饭碗挂账黑洞**（2026-12-24）：① 根因是套餐模式把字段 `_step` 设为 `1.0`，而 `DemoCharge` 开头有 `amount < _step` 就抬成 `_step` 的钳制——点菜单 `-0.05 (5 次)`、`-0.1` 或托盘双击，实际只播 **1 次 `-1%`**（`--simchain` 实测 `DemoCharge(0.05)` 让读数从 30.00 直掉 29.00）；`test.Click` 传 `_step` 也只播一次 `-1%`。② 删除 `_step`，真实扣费 `take`、演示步长、菜单次数统一用常量 `StepYuan = 0.01`（套餐 `0.01%`、额外额度 `0.01` 元，与面板两位小数精度一致）：真实 `0.05%` 下降恢复 5 次 `-0.01%` 连击，每轮补扣队列上限恢复 `0.40`（余量下轮重新推导不丢）。③ 菜单演示次数与实际共用 `DemoCueCount`（不再静默截断 40 次导致 `-0.5` 只降 `0.4`），标签带单位后缀并在菜单打开时刷新（如 `-0.05%  (5 次)`，额外额度模式无 `%`），自定义金额弹窗单位随模式用 `%` / `¥`。「测试一次扣费效果」和托盘双击统一为 1 步（`-0.01%` 或 `-0.01`）；「立即刷新」同时清掉未播完的 `_demoLeft`。④ 无饭碗设定对齐：余额上涨在 `ApplyBalance` 非 `snap` 路径也直接静默重锚（与 `PollNow` 一致，符合「不需要领取」口径），不再挂进只有喂碗才扣减的 `_creditPending` 而冻住读数、吞掉后续真实消耗动画。⑤ 新增 `RunCueStepTest`（`--cuestep` 独立自检并纳入 `--topup`），覆盖套餐 `%` 与额外额度两种模式下的菜单点击、单步测试、真实步进、50 次不截断、`snap` 终止和无饭碗上涨后扣费；给漏保护的 `RunChargeWaitTest` / `RunFeedPauseTest` 补上项目约定的 `KimiHasRiceArt()` 跳过标记。 |
 | v1.17 | **主题菜单改名「月之暗面 / 月之亮面」**（2026-12-24）：右键「外观」子菜单内的选项由 `深色（DSH 风格）` / `浅色` 改为 **`月之暗面`**（深色主题）与 **`月之亮面`**（浅色主题），顺序为暗面在上、亮面在下。菜单勾选索引同步改为 `0=暗面、1=亮面`；内部 `_darkTheme` 与持久化值 `state.ini` 的 `theme=dark|light` 不变，旧配置无需迁移。`MenuReport` 增加带勾选星号的 `themes` 输出，`--menushot` 新增第 5 帧外观子菜单截图且 `MenuBounds()` 纳入外观下拉框；浅/深两色实拍均确认勾选正确。 |

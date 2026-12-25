@@ -26,6 +26,7 @@ SOFTWARE.
 Scope note (素材说明)
 
 * 代码（.ps1 / .vbs / .cmd / tools 下的脚本）沿用 VK-1 的 MIT 许可，署名见上。
-* 角色立绘（sprite.png、sprites/*.png、face.png、pet.ico、art/ 下的图片）为本项目自备素材，
+* 角色立绘（sprite.png、sprites/*.png、face.png、pet.ico、art/ 下的图片，以及
+  sprites_micro/ 下的无平板立绘素材（AI 生成四格差分立绘并做本地抠图与身体像素对齐））为本项目自备素材，
   由项目作者用图像生成模型创作，不适用上面的代码许可，转载/二次使用请自行确认。
 * hit.mp3 取自 VK-1（MIT）。

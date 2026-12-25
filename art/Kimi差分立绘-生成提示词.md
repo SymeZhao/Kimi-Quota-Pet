@@ -184,7 +184,7 @@ Do not restyle, do not change her age, do not add or remove accessories.
 1. 切片 + 抠图（纯白底最好抠；透明底直接用）
 2. 以平板为锚点做四张对齐，检查差分跳不跳
 3. 输出 `sprite.png`（1720² 方形）+ `sprites/expression_11/12/21/22.png`
-4. 平板矩形取角 → 抄进 `kimi_pet.ps1` 的 `qx/qy`（额度数字正好落在她举的屏上）
+4. 平板矩形取角 → 抄进 `kimi_pet.ps1` 的 `PanelQuadX/Y`（源图像素，顺序 TL/TR/BR/BL，额度数字正好落在她举的屏上）
 5. 把两个新状态接进去：**额度见底**（额外额度低于阈值时）、**离线**（读不到令牌时）
 6. 跑一遍 `--shot` 出图给你看，不满意就调（平板位置/大小只是一行常量）
 
@@ -218,3 +218,33 @@ Do not restyle, do not change her age, do not add or remove accessories.
    平板包围盒与其余各格完全对齐（dx=dy=dw=dh=0），身体不会被带偏。
 
 > 另注：网关对 `size` 参数的遵守并不可靠（请求 1024² 实收 1254²），拿到图后要按目标格子尺寸统一缩放。
+
+---
+
+## 十一、Micro 窗口模式：无平板立绘（多参考图 2×2 原生四表情 + 身体像素锁定）
+
+`Micro` 模式加载 `sprites_micro/expression_{11,22,12,21}.png`（`1024×1024` 正方形透明底 RGBA，四张同姿态像素级对齐）。当前内置四张 = **正比坐姿敲笔记本**（笔记本放在腿上、人物低头看屏幕而非看镜头、画面下沿由裙摆/围裙与发梢形成自然弧形轮廓），顺序与 Standard 一致：`11` 常态微笑、`22` 扣费忍痛、`12` 余量低/担忧、`21` 离线死鱼眼。`LoadMicroArt` 用 `using (Bitmap tmp = new Bitmap(p)) { new Bitmap(tmp); }` 内存克隆读取，同名覆盖不锁文件，但重启桌宠才会重新加载新 PNG。
+
+### 为什么不再用「空白脸素体 + 贴旧五官」
+早期试验过单张抱臂空白脸底图叠旧五官（眼间距缩到 `0.84`、椭圆 ROI 只抠眼嘴），实测容易显「五官挤、缺眉毛鼻影、跨底图肤色补丁」。改成 **AI 一次画 2×2 四张原生脸**后，眉毛、眼型、腮红、鼻影、汗滴、泪滴一起生成，气质和脸型比例天然协调。
+
+### 最终有效的生成流程（302 `gpt-image-2.6-sunburst`）
+1. **接口与参数**：`POST https://api.302api.com/v1/images/edits`（Base URL 必须是 `api.302api.com`，key 读用户环境变量 `AI302_API_KEY`，绝不打印或写日志）。`size=2048x2048`、`quality=medium`、**不传 `background` 参数**（提示词指定纯白 `#FFFFFF` 底，避免接口透明参数与白底提示词打架）。多参考图在 multipart 里用 **`image[]` 字段重复上传**（302 实测支持）：
+   - `image[]` 第 1 张：`sprites/expression_11.png` → 管脸、虹膜、鼻影、画风、头发质感、正比比例和服装配饰；提示词明写**忽略她手里的平板**、**不要学她看镜头的眼神**。
+   - `image[]` 第 2 张：干净的坐姿腿放笔记本动作参考（本项目用本地 `sit_base_v2.png`）→ 只管「坐姿 + 笔记本放腿上 + 双手在键盘上」动作；提示词明写**忽略它的 Q 版头身比和空白脸**。单图 edit 若只喂 Q 版参考会继承圆脸大眼，所以必须用 `image[]` 分开喂。
+2. **2×2 提示词骨架**（完整实测提示词在本地 `promo/micro_gen/prompt_grid_std_sit_v3.txt`）要点：
+   - 四格等大正方形、以整张图**精确水平/垂直中线**分隔，纯白 `#FFFFFF` 底、无彩色格线/边框/数字标签；每格人物高度约占格高 `78%`，距中线和外边各留 `>=7%` 白边、绝不跨线。切格前先验证中线 ±16px 非白像素为 0，再按 `W/2, H/2` 精确四等分切。
+   - `Treat the body as ONE drawing copied four times; change ONLY the facial features.`
+   - **必须明写视线落点**（`looking down-right AT the laptop screen, NOT at the viewer`），否则模型默认画成看镜头敲电脑，非常别扭。
+   - **眼距与外眼角**：写 `narrow natural eye spacing (NOT wide-set)` 和 `SHORT softly curved outer lash tips`；不要只写 `sharp winged upper eyelashes`，否则左眼外角会拉出 40px 级的长针形眼线刺。`21` 要写跟头部倾角一致的斜眼线（`sloping parallel to her tilted eyebrows, NOT horizontal, NOT ruler-straight`）。
+   - `22` 直接写死紧凑尖角 `><` 闭合睫毛（`angular chevron-shaped ">" and "<"`、`compact size without long spikes`）+ 双颊腮红 + 左太阳穴小汗滴 + 小波浪皱眉嘴，避免返工。
+   - **自然弧形底边**：裙摆/围裙垂盖住大腿，左右发梢、裙摆、笔记本角最低点**高低错开 30–80px** 形成圆弧形 U/V 轮廓，禁止平直水平裁边和桌面/椅子/地面阴影。无电量图标、无乱线涂鸦、无菠萝贴纸（后盖统一小圆 K 标）。
+3. **本地后处理（0 接口费）**：
+   - 白底抠图复用 `tools/kimi_grid_check2.py` 的边界洪泛法（`GaussianBlur(1.6)` + `floodfill(thresh=42)` + 只削近白边），白发白裙内部不会被漏穿；黑底/绿底压力测试验证无白框无镂空。
+   - **不要**用 `to_square` 按各张非透明 bbox 各自重裁缩放（会引入 1px 尺度差）。直接用整格统一缩放，按笔记本/手部区域最小 MAD 求整数平移（v3 四格实测全为 `(dx=0, dy=0)`）。
+   - **身体像素锁定（可选但推荐）**：以 `11` 为基准，定义覆盖眉毛/双眼/鼻/腮红/嘴以及汗滴、泪滴小椭圆区域的软遮罩（羽化约 6px），遮罩外用 `11` 的像素覆盖，**alpha 通道四张全部直接用 `11` 的**。这样身体、头发、手、笔记本、裙摆数学意义上零抖动，同时完整保留 AI 原生脸与汗滴泪滴。替换 `sprites_micro/` 前先备份旧图，验收跑 `--micro`（看 `verdict: OK`）与 Standard `--shot`（看 `shot ok`）。
+
+### 本地修脸与下载踩坑记录
+- **不要在跨发丝/皮肤交界处长刺上用纵向插值补背景**：实测会在睫毛根部留下竖直肤色色块和台阶，肉眼可见，不如提示词重抽干净。局部「两眼平滑高斯内推眼距」是连续的（嘴在中线推力抵消），若需小幅度调眼距可用连续重映射，别用皮肤补丁覆盖五官。
+- **302 大响应下载偶发断流**：Python `urllib` 下载 7MB JSON 曾出现 `IncompleteRead`（图可能已在上游生成计费但没传全）。改用 Windows `curl.exe`（`--http1.1`、`retry = 0`、原始响应先 `output` 落盘再解析、API Key 只从标准输入 config 传入不落盘不进命令行参数）更稳；本机自动化生图脚本务必**零自动重试、零参数回退**，失败立刻停给用户看，防止额度超支。
+- 临时回退占位图可用 `tools/kimi_make_micro_placeholders.py` 生成。
